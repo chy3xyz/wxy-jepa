@@ -4,6 +4,34 @@ All notable changes to WXY-JEPA are documented here. The project is a
 research prototype; version numbers track the experimental milestones in
 [`docs/experiments.md`](docs/experiments.md).
 
+## [1.6.1] — 2026-12-21
+
+Zero-privilege S4 stabilization (`--s4_stable`) and Tikhonov-damped Gauge-invariant Form distance (`--metric gauge`, `FSQ.dist_form_gauge`).
+
+### Added
+- **Zero-privilege S4 stabilization (`--s4_stable`)**: freezes `m.meaning` and `m.goal_proj` during S4 (closing the metric-rotation shortcut under `--no_priv_state`), adds `0.1·(L_lift + L_sigma)` Form preservation + gradient clipping (`1.0`) at `0.5×` LR, and runs lightweight S3b Meaning recalibration afterward.
+- **Gauge-invariant Form & Meaning metric**: Tikhonov-damped similarity-invariant (`Sim(d)`) normalization \(\Sigma_{\text{gauge}}^{-1/2} = V \operatorname{diag}((\lambda_i + \gamma\bar{\lambda})^{-1/2}) V^\top\) in `FSQ.dist_form_gauge()` and `MeaningSpace(metric="gauge")` (with aligned `readout()`), plus built-in `gauge_invariance_err`, `form_gauge_k3`, `ranking_eval` (`euclid_gauge`, `form_gauge`), and planning (`guarded_form_gauge`, `greedy_form_gauge`).
+- Strict `Sim(d)` invariance unit test `test_gauge_invariance_form_and_meaning()` in `tests/test_smoke.py`.
+
+### Findings
+- **32×32 `push` (`v16_push_gauge`, 3 seeds)**: cures v1.5.0 hard-whitening collapse (`guarded`: `0.100 → 0.461 ± 0.016`, 4.6×; `ρ_euclid_gauge = 0.588 ± 0.038` beats raw `0.564` and hard-whitened `0.250` on 3/3 seeds); `guarded_form_gauge = 0.383 ± 0.049` beats `guarded_sigma = 0.250` on 3/3 seeds; `gauge_invariance_err ≈ 2.2×10⁻⁶`, `form_gauge_k3 = 0.135 ± 0.002`.
+- **96×96 PushT zero-privilege + multi-step (`v16_pusht_pure_s4stable` & `v16_pusht_pure_s4stable_gauge`, 3 seeds each)**: monotonic gains over unstabilized baseline (`K`: `0.699 → 0.737 → 0.770 ± 0.035`; `κ2`: `0.487 → 0.180 → 0.111 ± 0.017`; `guarded_sigma_roll`: `0.200 → 0.394 → 0.483 ± 0.157`; `roll_wxy_h4`: `0.072 → 0.361 / 0.356`; zero-privilege s1 `cont_sigma` hits `0.850`).
+
+## [1.6.0] — 2026-12-21
+
+Multi-step Meaning metric (`--roll_sg --multistep_dg`) and continuous action head (`--cont_act` / `cont_sigma`).
+
+### Added
+- **Multi-step Meaning metric (`--multistep_dg`)**: trains `d_g` on K-step `RolloutPredictor` endpoints under `torch.no_grad()` + `--roll_sg`, aligning K-step terminal cost and K-step progress without rotating the encoder.
+- **Continuous action head (`ContinuousActionHead`, `--cont_act`)**: 4-slot Gaussian policy outputting continuous `(μ ∈ [-1,1]², log_std)` with NLL training and local candidate sampling (`cont_direct`, `cont_guarded`, `cont_guarded_roll`).
+- **Zero-BC continuous Form refinement (`cont_sigma`) & multi-step Form rollout (`guarded_sigma_roll`)**: refines `Σ` coarse proposals with 16 local continuous perturbations or K-step rollout + multi-step `d_g`.
+- Extended `scripts/aggregate_results.py` and `tests/test_smoke.py` for v1.6 continuous/multi-step modes.
+
+### Findings
+- **96×96 PushT multi-step breakthrough (`v16_pusht_ms_cont`, 3 seeds)**: `guarded_sigma_roll = 0.822 ± 0.193` (s0 `0.967`, s1 `0.550`, s2 `0.950`) beats 1-step `guarded_sigma` (`0.772`) and `greedy_wxy` (`0.778`) on 3/3 seeds; `roll_wxy_h4 = 0.700` (25× `roll_euclid_h4`), `roll_wxy_h8 = 0.467` (9.3× `roll_euclid_h8`); `cont_guarded_roll = 0.772 ± 0.086` (lowest variance); s0 `cont_sigma = 0.983`.
+- **32×32 `push` (`v16_push_ms_cont`, 3 seeds)**: `--roll_sg` preserves `ρ_euc = +0.586 ± 0.020`, `cont_guarded = 0.544` (6.1× `cont_direct = 0.089`), and `cont_guarded_roll = 0.400 ± 0.062` beats discrete `guarded_roll = 0.128 ± 0.028` by 3.1× on the same `m.roll`.
+- **Negative boundary**: under zero-privilege `--no_priv_state --causal_self`, adding `--roll_w --multistep_dg` still underperforms the no-rollout baseline (`guarded_sigma = 0.311`, `cont_sigma = 0.328` vs `0.606`) due to S4 unanchored metric feedback sensitivity.
+
 ## [1.5.3] — 2026-12-21
 
 Tri-source "Coherence / 合恰" audit fixes, Form-in-the-loop planning, fallible Meaning, and zero-privilege PushT breakthrough.

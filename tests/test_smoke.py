@@ -108,10 +108,57 @@ def test_no_priv_state_and_ensemble_uncertainty():
         assert unc["u_total"] > 0
 
 
+def test_continuous_action_head():
+    torch.manual_seed(0)
+    m = WXYJEPA(with_cont_act=True, with_roll=True)
+    z = torch.randn(4, D)
+    intent = torch.randn(4, D)
+    prev_a = torch.zeros(4, 2)
+    target_a = torch.randn(4, 2).clamp(-1.0, 1.0)
+    nll = m.cont_act.nll(z, intent, prev_a, target_a)
+    nll.backward()
+    assert any(p.grad is not None and p.grad.norm() > 0 for p in m.cont_act.parameters())
+    cands = m.cont_act.sample_candidates(z[:1], intent[:1], prev_a[:1], k=8, u_max=0.08)
+    assert cands.shape == (8, 2)
+    assert torch.all(cands.abs() <= 0.08 + 1e-6)
+
+
+def test_gauge_invariance_form_and_meaning():
+    torch.manual_seed(7)
+    m1 = WXYJEPA(metric="gauge")
+    m2 = WXYJEPA(metric="gauge")
+    # 构造秩亏数据（检验 Tikhonov 阻尼绝不把零方差维度放大，同时对 Sim(d) 严格不变）
+    z_base = torch.randn(128, 16)
+    z_base[:, -4:] = 0.0
+    Q_z, _ = torch.linalg.qr(torch.randn(16, 16))
+    shift_z = torch.randn(1, 16) * 3.0
+    z_sim = 3.7 * (z_base @ Q_z) + shift_z
+    m1.fsq.update_form_stats(z_base, momentum=0.0)
+    m2.fsq.update_form_stats(z_sim, momentum=0.0)
+    d1 = m1.fsq.dist_form_gauge(z_base[:32], z_base[32:64])
+    d2 = m2.fsq.dist_form_gauge(z_sim[:32], z_sim[32:64])
+    rel_err_z = ((d1 - d2).abs() / (d1.abs() + 1e-6)).max().item()
+    assert rel_err_z < 1e-4, f"Form gauge invariance violated: {rel_err_z}"
+
+    s_base = torch.randn(128, D)
+    s_base[:, -8:] = 0.0
+    Q_s, _ = torch.linalg.qr(torch.randn(D, D))
+    shift_s = torch.randn(1, D) * 5.0
+    s_sim = 0.25 * (s_base @ Q_s) + shift_s
+    m1.meaning.update_stats(s_base, momentum=0.0)
+    m2.meaning.update_stats(s_sim, momentum=0.0)
+    ds1 = m1.meaning.dist_euclid_gauge(s_base[:32], s_base[32:64])
+    ds2 = m2.meaning.dist_euclid_gauge(s_sim[:32], s_sim[32:64])
+    rel_err_s = ((ds1 - ds2).abs() / (ds1.abs() + 1e-6)).max().item()
+    assert rel_err_s < 1e-4, f"Latent gauge invariance violated: {rel_err_s}"
+
+
 if __name__ == "__main__":
     test_forward_shapes_and_value_ranges()
     test_meaning_metric_and_whitening()
     test_optional_intent_and_roll_modules()
     test_planning_attrs_persist_and_no_priv_goal()
     test_no_priv_state_and_ensemble_uncertainty()
+    test_continuous_action_head()
+    test_gauge_invariance_form_and_meaning()
     print("SMOKE TESTS PASSED")

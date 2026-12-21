@@ -19,12 +19,10 @@ structure** over benchmark chasing.
 
 - [x] **PushT 3-seed run** to check whether guarded(k=8) optimum transfers to 96×96
       (done in v1.5.1: `guarded=0.678`, while Form-in-the-loop `guarded_sigma=0.744` and `guarded_hybrid=0.761`).
-- [ ] **Multi-step meaning metric**: learn `d_g` over h-step predictions without
-      rotating the encoder (continue the `--roll_sg` line).
-- [ ] **Continuous action head** replacing the 33-symbol alphabet, so quantization
-      error (≈11°) is no longer a planning confound.
-- [ ] **Gauge-invariant Form distance**: cross-seed stable metric, evaluated by
-      rank correlation and planning, not absolute κ4.
+- [x] **Multi-step meaning metric**: learn `d_g` over h-step predictions without
+      rotating the encoder (`--roll_sg --multistep_dg` + `--s4_stable` in v1.6: breaks `H ≥ 2` collapse on 96×96 PushT with `guarded_sigma_roll = 0.822`, `roll_wxy_h4 = 0.700`, `roll_wxy_h8 = 0.467`; under zero-privilege `--no_priv_state`, `--s4_stable --metric gauge` lifts `K` to `0.770 ± 0.035`, cuts `κ2` by 77% to `0.111`, and boosts `gs_roll` 2.4× to `0.483` / `roll_h4` 5× to `0.356`).
+- [x] **Continuous action head** replacing the 33-symbol alphabet (`ContinuousActionHead` / `--cont_act` + zero-BC `cont_sigma` in v1.6: PushT `cont_guarded_roll = 0.772 ± 0.086`, s0 `cont_sigma = 0.983`, zero-privilege s1 `cont_sigma = 0.850`; 32×32 `cont_guarded_roll = 0.400` vs discrete `guarded_roll = 0.128`, 3.1×).
+- [x] **Gauge-invariant Form distance**: Tikhonov-damped `Sim(d)`-invariant `FSQ.dist_form_gauge` & `MeaningSpace(metric="gauge")` (`gauge_invariance_err ≈ 2×10⁻⁶`, `form_gauge_k3 = 0.135 ± 0.002`; cures v1.5.0 whitening collapse `0.100 → 0.461 ± 0.016` and lifts `guarded_form_gauge = 0.383` over `guarded_sigma = 0.250` on 32×32; boosts zero-privilege PushT `K = 0.770 ± 0.035` & `gs_roll = 0.483`).
 - [x] **Unified result aggregator**: `scripts/aggregate_results.py` aggregates
       `results/*.json` into Markdown tables and multi-seed summaries.
 

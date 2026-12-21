@@ -48,11 +48,21 @@ def load_run(path):
         eq_r=_get(d, "kappa", "fsq_equiv_cost_ratio"),
         rho_wxy=_get(d, "ranking", "wxy", "spearman"),
         rho_euc=_get(d, "ranking", "euclid", "spearman"),
+        rho_eg=_get(d, "ranking", "euclid_gauge", "spearman"),
+        rho_fg=_get(d, "ranking", "form_gauge", "spearman"),
         wxy_cem=_get(d, "plan", "wxy", "success"),
         symbolic=_get(d, "plan", "symbolic", "success"),
         guarded_sigma=_get(d, "plan", "guarded_sigma", "success"),
+        guarded_form_gauge=_get(d, "plan", "guarded_form_gauge", "success"),
         guarded=_get(d, "plan", "guarded", "success"),
         guarded_hybrid=_get(d, "plan", "guarded_hybrid", "success"),
+        guarded_roll=_get(d, "plan", "guarded_roll", "success"),
+        guarded_sigma_roll=_get(d, "plan", "guarded_sigma_roll", "success"),
+        roll_wxy_h4=_get(d, "plan", "roll_wxy_h4", "success"),
+        cont_direct=_get(d, "plan", "cont_direct", "success"),
+        cont_guarded=_get(d, "plan", "cont_guarded", "success"),
+        cont_guarded_roll=_get(d, "plan", "cont_guarded_roll", "success"),
+        cont_sigma=_get(d, "plan", "cont_sigma", "success"),
         direct=_get(d, "plan", "direct", "success"),
         greedy_wxy=_get(d, "greedy", "greedy_wxy", "success"),
         greedy_euc=_get(d, "greedy", "greedy_euclid", "success"),
@@ -90,6 +100,11 @@ def main():
         ("guarded", "guarded"),
         ("g_sigma", "guarded_sigma"),
         ("g_hybrid", "guarded_hybrid"),
+        ("g_roll", "guarded_roll"),
+        ("gs_roll", "guarded_sigma_roll"),
+        ("c_dir", "cont_direct"),
+        ("c_grd", "cont_guarded"),
+        ("c_sig", "cont_sigma"),
         ("fsq_ppl", "fsq_ppl"),
         ("eq_r", "eq_r"),
     ]
@@ -122,8 +137,8 @@ def main():
     multi = {g: rs for g, rs in groups.items() if len(rs) >= 2}
     if multi:
         print("\n### Multi-seed groups (mean ± SD)\n")
-        print("| Group | n | K | ρ_wxy | ρ_euc | greedy_wxy | guarded | g_sigma | g_hybrid | fsq_ppl |")
-        print("|---|---|---|---|---|---|---|---|---|---|")
+        print("| Group | n | K | ρ_wxy | ρ_euc | greedy_wxy | guarded | g_sigma | g_hybrid | gs_roll | c_dir | c_grd | c_sig | fsq_ppl |")
+        print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
         for g, rs in sorted(multi.items()):
             def ms(key, nd=3):
                 xs = [r[key] for r in rs if isinstance(r[key], (int, float))]
@@ -132,7 +147,9 @@ def main():
                 return f"{np.mean(xs):.{nd}f}±{np.std(xs):.{nd}f}"
             print(f"| {g} | {len(rs)} | {ms('K')} | {ms('rho_wxy')} | {ms('rho_euc')} "
                   f"| {ms('greedy_wxy')} | {ms('guarded')} | {ms('guarded_sigma')} "
-                  f"| {ms('guarded_hybrid')} | {ms('fsq_ppl', 1)} |")
+                  f"| {ms('guarded_hybrid')} | {ms('guarded_sigma_roll')} "
+                  f"| {ms('cont_direct')} | {ms('cont_guarded')} | {ms('cont_sigma')} "
+                  f"| {ms('fsq_ppl', 1)} |")
 
 
 if __name__ == "__main__":

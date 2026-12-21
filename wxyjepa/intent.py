@@ -52,3 +52,45 @@ class IntentActor(nn.Module):
     @torch.no_grad()
     def probs(self, z, intent, prev_idx):
         return torch.softmax(self.forward(z, intent, prev_idx), dim=-1)
+
+
+class ContinuousActionHead(nn.Module):
+    """v1.6 连续动作头（4-slot 特征语法 -> 2D 连续高斯动作分布，消除 33 符号 ≈11° 量化误差）。"""
+
+    def __init__(self, d=D, a_dim=2, act_emb=16, hidden=128, depth=2, dropout=0.0):
+        super().__init__()
+        self.d = d
+        self.a_dim = a_dim
+        self.prev_proj = nn.Linear(a_dim, act_emb)
+        layers = [nn.Linear(3 * d + act_emb, hidden), nn.LayerNorm(hidden), nn.GELU()]
+        for _ in range(depth - 1):
+            layers += [nn.Dropout(dropout), nn.Linear(hidden, hidden),
+                       nn.LayerNorm(hidden), nn.GELU()]
+        layers.append(nn.Linear(hidden, a_dim * 2))
+        self.net = nn.Sequential(*layers)
+
+    def forward(self, z, intent, prev_a):
+        """prev_a: 归一化到 [-1, 1] 的上一步连续动作 (B, 2)。返回 (mu, log_std)。"""
+        pe = self.prev_proj(prev_a)
+        feat = torch.cat([z, intent, z * intent, pe], dim=-1)
+        out = self.net(feat)
+        mu = torch.tanh(out[:, :self.a_dim])
+        log_std = out[:, self.a_dim:].clamp(-3.0, 0.5)
+        return mu, log_std
+
+    def nll(self, z, intent, prev_a, target_a):
+        """高斯负对数似然（target_a 归一化到 [-1, 1]）。"""
+        mu, log_std = self.forward(z, intent, prev_a)
+        var = (2.0 * log_std).exp()
+        return (0.5 * ((target_a - mu) ** 2 / var + 2.0 * log_std)).mean()
+
+    @torch.no_grad()
+    def sample_candidates(self, z, intent, prev_a, k=8, u_max=0.08):
+        """采样 k 个连续动作候选（第 0 个为确定性均值，其余按 N(mu, std) 采样），返回 (k, 2)。"""
+        mu, log_std = self.forward(z, intent, prev_a)
+        std = log_std.exp().clamp(0.08, 0.6)
+        if k <= 1:
+            return (mu[0:1] * u_max).clamp(-u_max, u_max)
+        noise = torch.randn(k - 1, self.a_dim, device=mu.device, dtype=mu.dtype)
+        samples = torch.cat([mu[0:1], (mu[0:1] + std[0:1] * noise).clamp(-1.0, 1.0)], dim=0)
+        return (samples * u_max).clamp(-u_max, u_max)

@@ -47,6 +47,12 @@ class Data:
         prev[1:] = do_np[:-1]
         prev[np.arange(self.n) % EP_LEN == 0] = N_DO
         self.prev_do = torch.as_tensor(prev)
+        # 连续动作头的前驱动作 a_{t-1}（t=0 为零向量）
+        a_np = d["a"].astype(np.float32)
+        prev_a = np.zeros_like(a_np)
+        prev_a[1:] = a_np[:-1]
+        prev_a[np.arange(self.n) % EP_LEN == 0] = 0.0
+        self.prev_a = torch.as_tensor(prev_a)
 
     def batch(self, bs, rng):
         idx = torch.as_tensor(rng.integers(0, self.n, bs))
@@ -57,7 +63,7 @@ class Data:
         og = DOM.obs_of(self.s_goal[idx].numpy(), th)
         return dict(o=o.to(DEV), o2=o2.to(DEV), og=og.to(DEV),
                     a=self.a[idx].to(DEV), do=self.do[idx].to(DEV),
-                    prev=self.prev_do[idx].to(DEV),
+                    prev=self.prev_do[idx].to(DEV), prev_a=self.prev_a[idx].to(DEV),
                     contact=self.contact[idx].to(DEV), s=self.s[idx].to(DEV),
                     s2=self.s2[idx].to(DEV), goal=self.goal[idx].to(DEV),
                     s_goal=self.s_goal[idx].to(DEV))
@@ -72,12 +78,14 @@ class Data:
         th = self.theta[i0].numpy()
         o = DOM.obs_of(self.s[i0].numpy(), th).to(DEV)
         o_fut = DOM.obs_of(self.s[i0 + K].numpy(), th).to(DEV)
+        og = DOM.obs_of(self.s_goal[i0].numpy(), th).to(DEV)
         A = torch.stack([self.a[i0 + j] for j in range(L)], 1)       # (bs, L, 2)
         s0 = self.s[i0].to(DEV); sF = self.s[i0 + K].to(DEV)
         g0 = self.goal[i0].to(DEV); gF = self.goal[i0 + K].to(DEV)
         gf = torch.cat([g0, s0[:, 2:4] - g0], -1)
         gf_fut = torch.cat([gF, sF[:, 2:4] - gF], -1)
-        return dict(o=o, o_fut=o_fut, a_chunk=A[:, :C].to(DEV),
+        return dict(o=o, o_fut=o_fut, og=og, s0=s0, sF=sF, g0=g0,
+                    a_chunk=A[:, :C].to(DEV), a_roll=A[:, :K].to(DEV),
                     a_chunk_next=A[:, K:K + C].to(DEV), gf=gf, gf_fut=gf_fut)
 
 
@@ -146,8 +154,9 @@ def stage1(m, data, rng, steps=400, bs=64, lr=1e-3, log=50, factor=0.0,
            intent_local=0.0, intent_goal=0.0, sadl=0.0,
            roll_w=0.0, roll_policy_w=0.0, roll_k=4, roll_chunk=4, roll_noreg=False,
            roll_sg=False, local_detach=False, shuffle_intent_do=False,
-           no_priv_state=False, causal_self=False):
+           no_priv_state=False, causal_self=False, cont_act=0.0):
     has_intent = getattr(m, "intent", None) is not None
+    has_cont_act = getattr(m, "cont_act", None) is not None
     has_roll = getattr(m, "roll", None) is not None
     has_ens = getattr(m, "pred_ens", None) is not None
     has_act_idm = getattr(m, "act_idm", None) is not None
@@ -160,6 +169,8 @@ def stage1(m, data, rng, steps=400, bs=64, lr=1e-3, log=50, factor=0.0,
         params += list(m.act_idm.parameters())
     if has_intent:
         params += list(m.intent.parameters())
+    if has_cont_act:
+        params += list(m.cont_act.parameters())
     if has_roll:
         params += list(m.roll.parameters()) + list(m.policy.parameters())
     opt = torch.optim.Adam(params, lr=lr)
@@ -219,6 +230,11 @@ def stage1(m, data, rng, steps=400, bs=64, lr=1e-3, log=50, factor=0.0,
                                              shuffle_do=shuffle_intent_do)
             loss = loss + intent_local * l_il + intent_goal * l_ig
             msg += f" intent_loc={l_il.item():.3f} intent_goal={l_ig.item():.3f}"
+        if has_cont_act and cont_act > 0:
+            s_g_ca = m.enc_t(b["og"]).detach()
+            l_ca = m.cont_act.nll(s, s_g_ca - s, b["prev_a"] / DOM.U_MAX, b["a"] / DOM.U_MAX)
+            loss = loss + cont_act * l_ca
+            msg += f" cont_nll={l_ca.item():.3f}"
         if sadl > 0:
             sb = sadl_bridge(h_feat, s, demand_fn=vicreg)
             loss = loss + sadl * sb["loss"]
@@ -255,6 +271,7 @@ def stage2(m, data, rng, steps=300, bs=64, lr=1e-3, log=50, contact=0.0):
             s = m.enc(b["o"]); s2 = m.enc_t(b["o2"])
             p = m.pred(s, b["a"])
         z, _ = m.fsq(s)
+        m.fsq.update_form_stats(z)
         z2 = m.fsq.quantize(s2)
         zp = m.fsq.quantize(p)
         d1h = do_onehot(b["do"])
@@ -283,7 +300,7 @@ def stage2(m, data, rng, steps=300, bs=64, lr=1e-3, log=50, contact=0.0):
 
 
 def stage3(m, data, rng, steps=300, bs=64, lr=1e-3, log=50, sparse=0.0, leak=0.0, subspace=0.0,
-           no_priv_state=False, causal_self=False):
+           no_priv_state=False, causal_self=False, multistep_dg=0.0, roll_k=4, roll_chunk=4):
     """义层：把"任务代价"当目标来学度量（κ4 从指标变成训练目标）。"""
     for p in m.meaning.parameters():
         p.requires_grad_(True)
@@ -302,6 +319,7 @@ def stage3(m, data, rng, steps=300, bs=64, lr=1e-3, log=50, sparse=0.0, leak=0.0
             p = m.pred(s, b["a"])
             z = m.fsq.quantize(s)
         m.meaning.update_stats(s)
+        m.fsq.update_form_stats(z)
         gf = m.goal_feat(b["s"], b["goal"], latent=s, goal_latent=s_g)
         alpha = m.meaning.alpha(s, gf)
         R = m.meaning.readout(s, alpha)
@@ -351,8 +369,34 @@ def stage3(m, data, rng, steps=300, bs=64, lr=1e-3, log=50, sparse=0.0, leak=0.0
             gh = g_task / (g_task.norm(dim=1, keepdim=True) + 1e-8)
             proj = (gh @ m.meaning.atoms()) ** 2                 # (B,K) ∈ [0,1]
             l_leak = (m.meaning.eigenvalues(alpha) * (1 - proj)).sum(-1).mean()
+        # v1.6 多步义尺度（--multistep_dg）：在冻结编码器与 RolloutPredictor 上，
+        # 让 d_g 直接在 K 步循环推演终点 z_hat_K 上对齐真实 K 步任务代价与多步进展，不旋转编码器
+        l_ms = torch.zeros((), device=DEV)
+        if multistep_dg > 0 and getattr(m, "roll", None) is not None:
+            rb = data.roll_batch(bs, rng, K=roll_k, C=roll_chunk)
+            with torch.no_grad():
+                rs0 = m.enc(rb["o"])
+                rsg = m.enc_t(rb["og"])
+                rzK = m.roll(rs0, rb["a_roll"])
+            rgf = m.goal_feat(rb["s0"], rb["g0"], latent=rs0, goal_latent=rsg)
+            if no_priv_state:
+                rgf = rgf.detach()
+            ral = m.meaning.alpha(rs0, rgf)
+            rd0 = m.meaning.dist(rs0, rsg, ral)
+            rdK = m.meaning.dist(rzK, rsg, ral)
+            rt0 = torch.norm(rb["s0"][:, 2:4] - rb["g0"], dim=1)
+            rtK = torch.norm(rb["sF"][:, 2:4] - rb["g0"], dim=1)
+            rdKn = rdK / (rdK.mean().detach() + 1e-6)
+            rtKn = rtK / (rtK.mean().detach() + 1e-6)
+            l_ms_abs = (rdKn - rtKn).abs().mean()
+            dg_K = (rdK - rd0) / (rd0.mean().detach() + 1e-6)
+            dt_K = (rtK - rt0) / (rt0.mean().detach() + 1e-6)
+            l_ms_step = (dg_K - dt_K).abs().mean()
+            moved_K = (dt_K.abs() > 0.02).float()
+            l_ms_dir = (F.softplus(-torch.sign(dt_K) * dg_K * 6.0) * moved_K).sum() / moved_K.sum().clamp_min(1.0)
+            l_ms = l_ms_abs + 1.5 * l_ms_step + 0.5 * l_ms_dir
         loss = (l_metric + 0.8 * l_suff + 0.1 * l_com.mean() + 2.0 * l_ent
-                + leak * l_leak + subspace * l_adv)
+                + leak * l_leak + subspace * l_adv + multistep_dg * l_ms)
         opt.zero_grad(); loss.backward(); opt.step()
         hist.append([l_metric.item(), l_suff.item(), l_com.mean().item()])
         if log and (it + 1) % log == 0:
@@ -365,19 +409,31 @@ def stage4(m, data, rng, steps=150, bs=64, lr=2e-4, log=50,
            intent_local=0.0, intent_goal=0.0, sadl=0.0,
            roll_w=0.0, roll_policy_w=0.0, roll_k=4, roll_chunk=4, roll_noreg=False,
            roll_sg=False, local_detach=False, shuffle_intent_do=False,
-           no_priv_state=False, causal_self=False):
-    """联合微调：度量回灌到物层预测损失。"""
+           no_priv_state=False, causal_self=False, cont_act=0.0, s4_stable=False):
+    """联合微调：度量回灌到物层预测损失。
+
+    s4_stable=True（v1.6 零特权 S4 稳定化）：
+    - 冻结 m.meaning 与 m.goal_proj，防止无状态锚定时通过旋转义度量来逃避 l_pred 捷径；
+    - 轻权重象层保真项（Lift + Σ），防止 S4 微调 enc 时拉坏 κ2/κ3；
+    - 保守 lr*0.5 + 梯度裁剪 clip_grad_norm_(1.0)。
+    """
     has_intent = getattr(m, "intent", None) is not None
+    has_cont_act = getattr(m, "cont_act", None) is not None
     has_roll = getattr(m, "roll", None) is not None
     has_ens = getattr(m, "pred_ens", None) is not None
     has_act_idm = getattr(m, "act_idm", None) is not None
     for p in m.parameters():
         p.requires_grad_(True)
-    opt = torch.optim.Adam(m.parameters(), lr=lr)
+    if s4_stable:
+        for p in list(m.meaning.parameters()) + list(m.goal_proj.parameters()):
+            p.requires_grad_(False)
+    trainable = [p for p in m.parameters() if p.requires_grad]
+    opt = torch.optim.Adam(trainable, lr=(lr * 0.5 if s4_stable else lr))
     for it in range(steps):
         b = data.batch(bs, rng)
         s, h_feat = m.enc.forward_with_feat(b["o"])
         m.meaning.update_stats(s)
+        m.fsq.update_form_stats(m.fsq.quantize(s))
         s_t = m.enc(b["o2"]) if roll_noreg else m.enc_t(b["o2"])
         s_g = m.enc_t(b["og"]).detach()
         p = m.pred(s, b["a"])
@@ -396,6 +452,12 @@ def stage4(m, data, rng, steps=150, bs=64, lr=2e-4, log=50,
         l_v = vicreg(s)
         l_rd = torch.zeros((), device=DEV) if no_priv_state else F.mse_loss(m.readout(s), b["s"])
         loss = l_pred + (0.0 if roll_noreg else 0.5) * l_v + (0.0 if no_priv_state else 0.3) * l_rd
+        if s4_stable:
+            z_st, _ = m.fsq(s)
+            z2_q = m.fsq.quantize(s_tgt.detach())
+            l_form_keep = (F.mse_loss(m.lift(z_st), s.detach())
+                           + F.mse_loss(m.sigma(z_st, do_onehot(b["do"])), z2_q))
+            loss = loss + 0.1 * l_form_keep
         if causal_self:
             w_pix = 1.0 + 10.0 * (b["o"] > 0.05).float() + 20.0 * (b["o2"] - b["o"]).abs()
             l_rec = ((m.dec(s) - b["o"]).pow(2) * w_pix).mean()
@@ -410,6 +472,9 @@ def stage4(m, data, rng, steps=150, bs=64, lr=2e-4, log=50,
             l_il, l_ig, _, _ = intent_losses(m, b, s, local_detach=local_detach,
                                              shuffle_do=shuffle_intent_do)
             loss = loss + intent_local * l_il + intent_goal * l_ig
+        if has_cont_act and cont_act > 0:
+            l_ca = m.cont_act.nll(s, s_g - s, b["prev_a"] / DOM.U_MAX, b["a"] / DOM.U_MAX)
+            loss = loss + cont_act * l_ca
         if sadl > 0:
             sb = sadl_bridge(h_feat, s, demand_fn=vicreg)
             loss = loss + sadl * sb["loss"]
@@ -417,9 +482,12 @@ def stage4(m, data, rng, steps=150, bs=64, lr=2e-4, log=50,
             l_r, _ = roll_losses(m, data, rng, bs, roll_k, roll_chunk, roll_w, roll_policy_w,
                                  stop_grad=roll_sg)
             loss = loss + l_r
-        opt.zero_grad(); loss.backward(); opt.step()
+        opt.zero_grad(); loss.backward()
+        if s4_stable:
+            torch.nn.utils.clip_grad_norm_(trainable, 1.0)
+        opt.step()
         m.ema_update()
-    for p in m.enc.parameters():
+    for p in m.parameters():
         p.requires_grad_(True)
 
 
@@ -439,6 +507,8 @@ def evaluate(m, data, rng, n=512):
     s, h_feat = m.enc.forward_with_feat(b["o"]); s2 = m.enc_t(b["o2"])
     p = m.pred(s, b["a"])
     z = m.fsq.quantize(s)
+    if m.fsq.f_stats_n.item() == 0:
+        m.fsq.update_form_stats(z, momentum=0.0)
     z2 = m.fsq.quantize(s2)
     zp = m.fsq.quantize(p)
     s_rec = m.lift(z)
@@ -477,6 +547,29 @@ def evaluate(m, data, rng, n=512):
     eq_stds = [float(d_task_np[inv_idx == ci].std()) for ci, cnt in enumerate(counts) if cnt >= 2]
     fsq_equiv_cost_std = float(np.mean(eq_stds)) if eq_stds else 0.0
     fsq_equiv_cost_ratio = float(fsq_equiv_cost_std / (float(d_task_np.std()) + 1e-8))
+    # v1.6 规范不变象距离自检：对 z 施加 Sim(zd) 变换（正交旋转 Q + 缩放 3.7 + 平移）检验严格不变性
+    z_sig = m.sigma(z, do_onehot(b["do"]))
+    form_gauge_k3 = float(m.fsq.dist_form_gauge(z_sig, zp).mean()
+                          / (m.fsq.gauge_norm(z).norm(dim=-1).mean() + 1e-8))
+    zd = z.shape[1]
+    z_cpu = z.detach().cpu().float()
+    z2_cpu = z2.detach().cpu().float()
+    def _d_form_batch(x_ref, a, b_vec, gamma=1.0):
+        mu = x_ref.mean(0)
+        xc = x_ref - mu
+        cov = (xc.T @ xc) / max(x_ref.shape[0] - 1, 1)
+        vals, vecs = torch.linalg.eigh(cov)
+        vp = vals.clamp_min(0.0)
+        inv_s = (vecs * (vp + gamma * vp.mean().clamp_min(1e-8)).rsqrt().unsqueeze(0)) @ vecs.T
+        return (((a - mu) - (b_vec - mu)) @ inv_s).norm(dim=-1)
+    g_gen = torch.Generator().manual_seed(42)
+    Q_rand, _ = torch.linalg.qr(torch.randn(zd, zd, generator=g_gen))
+    shift = torch.randn(1, zd, generator=g_gen) * 2.5
+    d_orig = _d_form_batch(z_cpu, z_cpu, z2_cpu)
+    d_sim = _d_form_batch(3.7 * (z_cpu @ Q_rand) + shift,
+                          3.7 * (z_cpu @ Q_rand) + shift,
+                          3.7 * (z2_cpu @ Q_rand) + shift)
+    gauge_invariance_err = float(((d_orig - d_sim).abs() / (d_orig.abs() + 1e-6)).max())
     # 义泄漏率 κ_leak（闭式线性岭回归探针 s -> [p_a, p_b]，兼容普通与 --no_priv_state 模型）
     S_cpu = s.detach().cpu().double()
     S_c = S_cpu - S_cpu.mean(0, keepdim=True)
@@ -496,7 +589,8 @@ def evaluate(m, data, rng, n=512):
                z_norm=z_norm, z_std=z_std, z_mean_norm=z_mean_norm,
                fsq_unique_codes=fsq_unique_codes, fsq_usage_ratio=fsq_usage_ratio,
                fsq_perplexity=fsq_perplexity, fsq_active_dims=fsq_active_dims,
-               fsq_equiv_cost_std=fsq_equiv_cost_std, fsq_equiv_cost_ratio=fsq_equiv_cost_ratio)
+               fsq_equiv_cost_std=fsq_equiv_cost_std, fsq_equiv_cost_ratio=fsq_equiv_cost_ratio,
+               form_gauge_k3=form_gauge_k3, gauge_invariance_err=gauge_invariance_err)
 
     # ---- INTACT 意图头指标（如果模型带 G_η）----
     if getattr(m, "intent", None) is not None:
@@ -511,6 +605,15 @@ def evaluate(m, data, rng, n=512):
                    intent_goal_entropy=ent_goal,
                    intent_local_loss=float(F.cross_entropy(l_loc, b["do"])),
                    intent_goal_loss=float(F.cross_entropy(l_goal, b["do"])))
+
+    # ---- v1.6 连续动作头诊断（如果模型带 cont_act）----
+    if getattr(m, "cont_act", None) is not None:
+        mu_ca, ls_ca = m.cont_act(s, s_g - s, b["prev_a"] / DOM.U_MAX)
+        tgt_a = b["a"] / DOM.U_MAX
+        ca_l1 = float(F.l1_loss(mu_ca, tgt_a))
+        ca_cos = float(F.cosine_similarity(mu_ca, tgt_a, dim=-1).mean())
+        out.update(cont_act_l1=ca_l1, cont_act_cos=ca_cos,
+                   cont_act_std=float(ls_ca.exp().mean()))
 
     # ---- SADL 供需诊断（E1：不训练也要能读）----
     sb = sadl_bridge(h_feat, s, demand_fn=vicreg)
@@ -616,6 +719,7 @@ def plan_episode(m, init_state, goal, mode="wxy", th=0.0):
     goal32 = T(goal, dtype=torch.float32)
     acts = []
     prev = torch.full((1,), N_DO, dtype=torch.long, device=DEV)   # INTACT: t=0 用 <none> 历史槽
+    prev_a = torch.zeros(1, 2, dtype=torch.float32, device=DEV)    # 连续动作头前驱动作（归一化）
     sym = 0
     pending = []                                                   # Roll policy 开环动作块队列（numpy 2D 动作）
     for _ in range(40):
@@ -692,6 +796,68 @@ def plan_episode(m, init_state, goal, mode="wxy", th=0.0):
                 sym = int(top[int(c.argmin())])
             u = T(DOM.do_to_action(sym), dtype=torch.float32)
             prev = torch.full((1,), sym, dtype=torch.long, device=DEV)
+        elif mode in ("cont_direct", "cont_guarded", "cont_guarded_roll"):
+            # v1.6 连续动作头部署（彻底消除 33 符号 ≈11° 量化误差）
+            if mode == "cont_direct":
+                mu_ca, _ = m.cont_act(s, s_g - s, prev_a)
+                u = (mu_ca[0] * DOM.U_MAX).clamp(-DOM.U_MAX, DOM.U_MAX)
+            else:
+                A = m.cont_act.sample_candidates(s, s_g - s, prev_a, k=8, u_max=DOM.U_MAX)
+                if mode == "cont_guarded_roll" and getattr(m, "roll", None) is not None:
+                    rep = A.unsqueeze(1).repeat(1, m.roll.k, 1)
+                    p = m.roll(s.expand(len(A), -1), rep)
+                else:
+                    p = m.pred(s.expand(len(A), -1), A)
+                c = m.meaning.dist(p, s_g.expand(len(A), -1), alpha.expand(len(A), -1))
+                u = A[int(c.argmin())]
+            prev_a = (u / DOM.U_MAX).view(1, 2).detach()
+        elif mode == "guarded_form_gauge":
+            # v1.6 规范不变象距离入回路：象层 Σ(z, do) 直接用 Sim(zd) 规范不变象距离
+            # d_form_gauge(Σ(z, do), FSQ(s_g)) 粗选 top-8（不经 Lift，跨种子旋转/缩放不变），
+            # 再由物层预测器 + 义尺度 d_g 复核。
+            z0 = m.fsq.quantize(s)
+            zg = m.fsq.quantize(s_g)
+            z_next = m.sigma(z0.expand(N_DO, -1), do_onehot(torch.arange(N_DO, device=DEV)))
+            c_fg = m.fsq.dist_form_gauge(z_next, zg.expand(N_DO, -1))
+            top = c_fg.argsort()[:8]
+            A = T(np.stack([DOM.do_to_action(int(i)) for i in top]), dtype=torch.float32)
+            p = m.pred(s.expand(8, -1), A)
+            c = m.meaning.dist(p, s_g.expand(8, -1), alpha.expand(8, -1))
+            sym = int(top[int(c.argmin())])
+            u = T(DOM.do_to_action(sym), dtype=torch.float32)
+            prev = torch.full((1,), sym, dtype=torch.long, device=DEV)
+        elif mode in ("cont_sigma", "guarded_sigma_roll"):
+            # v1.6 纯三源连续动作精修 / 多步象层推演（零脚本动作头监督）：
+            #   cont_sigma        : 象层 Σ 粗选 top-4 方向 -> 在连续动作空间展开 16 个局部连续扰动 -> pred + d_g 复核
+            #   guarded_sigma_roll: 象层 Σ 选 top-8 方向 -> RolloutPredictor K 步循环推演 -> 多步 d_g 复核
+            z0 = m.fsq.quantize(s)
+            z_all = z0.expand(N_DO, -1)
+            oh = do_onehot(torch.arange(N_DO, device=DEV))
+            s_lift = m.lift(m.sigma(z_all, oh))
+            c_sig = m.meaning.dist(s_lift, s_g.expand(N_DO, -1), alpha.expand(N_DO, -1))
+            if mode == "guarded_sigma_roll" and getattr(m, "roll", None) is not None:
+                top = c_sig.argsort()[:8]
+                A = T(np.stack([DOM.do_to_action(int(i)) for i in top]), dtype=torch.float32)
+                rep = A.unsqueeze(1).repeat(1, m.roll.k, 1)
+                p = m.roll(s.expand(len(A), -1), rep)
+                c = m.meaning.dist(p, s_g.expand(len(A), -1), alpha.expand(len(A), -1))
+                u = A[int(c.argmin())]
+            else:
+                top4 = c_sig.argsort()[:4]
+                base_A = T(np.stack([DOM.do_to_action(int(i)) for i in top4]), dtype=torch.float32)
+                # 围绕 4 个粗方向各展开 3 个局部连续角度/幅度微调（±6° 旋转 + 幅度微调），共 16 个连续候选
+                cands = [base_A]
+                for ang in (-0.11, 0.11):
+                    ca, sa = float(np.cos(ang)), float(np.sin(ang))
+                    rot = torch.stack([base_A[:, 0] * ca - base_A[:, 1] * sa,
+                                       base_A[:, 0] * sa + base_A[:, 1] * ca], dim=-1)
+                    cands.append(rot.clamp(-DOM.U_MAX, DOM.U_MAX))
+                cands.append((base_A * 0.75).clamp(-DOM.U_MAX, DOM.U_MAX))
+                A = torch.cat(cands, dim=0)
+                p = m.pred(s.expand(len(A), -1), A)
+                c = m.meaning.dist(p, s_g.expand(len(A), -1), alpha.expand(len(A), -1))
+                u = A[int(c.argmin())]
+            prev_a = (u / DOM.U_MAX).view(1, 2).detach()
         elif mode in ("guarded_sigma", "guarded_sigma2", "guarded_hybrid"):
             # 象层 Σ 入回路：用 FSQ + Σ 推演在 33 个 do 上筛选 top-k 候选，再用物层 pred + d_g 复核
             # 与 guarded(k=8) 同预算对照，验证“象层是否能替代脚本专家意图头提供候选池”。
@@ -752,13 +918,18 @@ def ranking_eval(m, data, rng, n_states=150, n_act=64, modes=("wxy", "euclid", "
     再看三种代价能否把动作排对：Spearman、top-1 遗憾、top-1 命中率。
     """
     res = {k: dict(sp=[], regret=[], hit=[]) for k in modes}
-    # 白化统计（用模型 buffer；若尚未初始化则从 data 现场拟合）
+    # 规范化/白化统计（用模型 buffer；若尚未初始化则从 data 现场拟合）
     wn = getattr(m.meaning, "z_stats_n", None)
-    if ("euclid_white" in modes or m.meaning.metric == "white") and (wn is None or wn.item() == 0):
-        # 白化统计缺失（例如旧 ckpt 或从磁盘加载后）：用当前编码器在 1024 个观测上现场拟合
+    need_z = any(x in modes for x in ("euclid_white", "euclid_gauge")) or m.meaning.metric in ("white", "gauge")
+    if need_z and (wn is None or wn.item() == 0):
         b0 = data.batch(1024, rng)
         with torch.no_grad():
             m.meaning.update_stats(m.enc(b0["o"]), momentum=0.0)
+    fn = getattr(m.fsq, "f_stats_n", None)
+    if "form_gauge" in modes and (fn is None or fn.item() == 0):
+        b0 = data.batch(1024, rng)
+        with torch.no_grad():
+            m.fsq.update_form_stats(m.fsq.quantize(m.enc(b0["o"])), momentum=0.0)
     for _ in range(n_states):
         st, goal, th = DOM.random_start(rng)
         s = m.enc(DOM.obs_of(st, th).to(DEV))
@@ -777,6 +948,12 @@ def ranking_eval(m, data, rng, n_states=150, n_act=64, modes=("wxy", "euclid", "
                 c = m.meaning.dist(p, s_g.expand_as(p), al.expand(n_act, -1))
             elif mode == "euclid_white":
                 c = m.meaning.dist_euclid_white(p, s_g.expand_as(p))
+            elif mode == "euclid_gauge":
+                c = m.meaning.dist_euclid_gauge(p, s_g.expand_as(p))
+            elif mode == "form_gauge":
+                zp = m.fsq.quantize(p)
+                zg = m.fsq.quantize(s_g).expand_as(zp)
+                c = m.fsq.dist_form_gauge(zp, zg)
             elif mode == "oracle":
                 g = T(goal, dtype=torch.float32).view(1, 2)
                 c = torch.norm(m.readout(p)[:, 2:4] - g, dim=1)
@@ -814,6 +991,10 @@ def plan_greedy(m, init_state, goal, cost="wxy", th=0.0):
         p = m.pred(s.expand(N_DO, -1), A33)
         if cost == "wxy":
             c = m.meaning.dist(p, s_g.expand(N_DO, -1), alpha.expand(N_DO, -1))
+        elif cost == "form_gauge":
+            zp = m.fsq.quantize(p)
+            zg = m.fsq.quantize(s_g).expand_as(zp)
+            c = m.fsq.dist_form_gauge(zp, zg)
         elif cost == "oracle":
             g = goal32.view(1, 2)
             c = torch.norm(m.readout(p)[:, 2:4] - g, dim=1)
@@ -1049,8 +1230,8 @@ def main():
                     help="Roll-JEPA 双端共享动作块头：L1 权重（0=关）")
     ap.add_argument("--roll_k", type=int, default=4, help="时间分解步数 K（Roll 官方 4）")
     ap.add_argument("--roll_chunk", type=int, default=4, help="动作块长度 C（每步 1 个 2D 动作）")
-    ap.add_argument("--metric", choices=["learned", "white"], default="learned",
-                    help="义尺度坐标系：learned=原始潜空间（默认）；white=白化规范坐标（旋转/缩放不变）")
+    ap.add_argument("--metric", choices=["learned", "white", "gauge"], default="learned",
+                    help="义尺度坐标系：learned=原始潜空间（默认）；white=硬白化；gauge=Tikhonov 阻尼规范不变（Sim(D)不变且不放大噪声）")
     ap.add_argument("--intent_local_detach", action="store_true",
                     help="local 意图分支对 encoder stop-gradient（义不伤象）")
     ap.add_argument("--roll_sg", action="store_true",
@@ -1077,6 +1258,12 @@ def main():
                     help="启用物的抵抗（噪声/遮挡/动作扰动）与义可失败（Risk-Coverage/不可行目标拒答）评测")
     ap.add_argument("--causal_self", action="store_true",
                     help="纯自监督因果显著性（零真值状态监督）：前景/帧差加权重建 + 本体连续 IDM + 反事实动作对比 + S3 单步进展对齐")
+    ap.add_argument("--cont_act", type=float, default=0.0,
+                    help="v1.6 连续动作头高斯 NLL 权重（>0 启用 ContinuousActionHead，消除 33 符号 11° 量化误差）")
+    ap.add_argument("--multistep_dg", type=float, default=0.0,
+                    help="v1.6 S3 多步义尺度对齐权重（需配 --roll_w > 0 与 --roll_sg，在 K 步推演终点学习 d_g 而不旋转编码器）")
+    ap.add_argument("--s4_stable", action="store_true",
+                    help="v1.6 零特权 S4 稳定化：S4 冻结义层+象层保真+梯度裁剪，结束后执行轻量 S3b 义层再校准")
     args = ap.parse_args()
 
     os.makedirs("results", exist_ok=True)
@@ -1102,7 +1289,8 @@ def main():
     m = WXYJEPA(clip_metric=bool(args.clip), cin=DOM.cin, obs=DOM.obs,
                 with_intent=bool(args.intent_local > 0 or args.intent_goal > 0),
                 with_roll=with_roll, roll_k=args.roll_k, roll_chunk=args.roll_chunk,
-                metric=args.metric, n_ens=args.ens, with_causal_self=bool(args.causal_self))
+                metric=args.metric, n_ens=args.ens, with_causal_self=bool(args.causal_self),
+                with_cont_act=bool(args.cont_act > 0))
     m.use_contact_cost = bool(args.contact > 0)
     m.no_priv_goal = bool(args.no_priv_goal)
     m.no_priv_state = bool(args.no_priv_state)
@@ -1122,22 +1310,32 @@ def main():
                 roll_k=args.roll_k, roll_chunk=args.roll_chunk, roll_noreg=args.roll_noreg,
                 roll_sg=args.roll_sg, local_detach=args.intent_local_detach,
                 shuffle_intent_do=args.shuffle_intent_do,
-                no_priv_state=args.no_priv_state, causal_self=args.causal_self)
+                no_priv_state=args.no_priv_state, causal_self=args.causal_self,
+                cont_act=args.cont_act)
     print("[S2] 象层接地")
     h2 = stage2(m, data, rng, steps=args.s2, contact=args.contact)
     print("[S3] 义层对齐")
     h3 = stage3(m, data, rng, steps=args.s3, sparse=args.sparse, leak=args.leak,
                 subspace=args.subspace, no_priv_state=args.no_priv_state,
-                causal_self=args.causal_self)
+                causal_self=args.causal_self, multistep_dg=args.multistep_dg,
+                roll_k=args.roll_k, roll_chunk=args.roll_chunk)
     if args.s4 > 0:
-        print("[S4] 联合微调（度量回灌）")
+        print("[S4] 联合微调（度量回灌）" + (" [s4_stable]" if args.s4_stable else ""))
         stage4(m, data, rng, steps=args.s4,
                intent_local=args.intent_local, intent_goal=args.intent_goal, sadl=args.sadl,
                roll_w=args.roll_w, roll_policy_w=args.roll_policy_w,
                roll_k=args.roll_k, roll_chunk=args.roll_chunk, roll_noreg=args.roll_noreg,
                roll_sg=args.roll_sg, local_detach=args.intent_local_detach,
                shuffle_intent_do=args.shuffle_intent_do,
-               no_priv_state=args.no_priv_state, causal_self=args.causal_self)
+               no_priv_state=args.no_priv_state, causal_self=args.causal_self,
+               cont_act=args.cont_act, s4_stable=args.s4_stable)
+        if args.s4_stable:
+            s3b_steps = max(100, args.s3 // 4)
+            print(f"[S3b] 轻量义层再校准 ({s3b_steps} steps)")
+            stage3(m, data, rng, steps=s3b_steps, lr=5e-4, sparse=args.sparse, leak=args.leak,
+                   subspace=args.subspace, no_priv_state=args.no_priv_state,
+                   causal_self=args.causal_self, multistep_dg=args.multistep_dg,
+                   roll_k=args.roll_k, roll_chunk=args.roll_chunk)
 
     res = dict(args=vars(args))
     res["kappa"] = evaluate(m, data, rng)
@@ -1147,17 +1345,24 @@ def main():
     if DEV.type == "mps":
         DEV = torch.device("cpu")
         m = m.to(DEV)
-    res["ranking"] = ranking_eval(m, data, rng, modes=("wxy", "euclid", "euclid_white", "oracle"))
-    modes = ("wxy", "symbolic", "guarded_sigma", "euclid_h3", "euclid_h8", "oracle")
+    res["ranking"] = ranking_eval(m, data, rng,
+                                  modes=("wxy", "euclid", "euclid_white", "euclid_gauge", "form_gauge", "oracle"))
+    modes = ("wxy", "symbolic", "guarded_sigma", "guarded_form_gauge", "cont_sigma",
+             "euclid_h3", "euclid_h8", "oracle")
     if getattr(m, "intent", None) is not None:
         modes = modes + ("direct", "guarded", "guarded_hybrid")
+    if getattr(m, "cont_act", None) is not None:
+        modes = modes + ("cont_direct", "cont_guarded")
     if with_roll:
         modes = modes + ("roll_wxy_h4", "roll_wxy_h8", "roll_euclid_h4", "roll_euclid_h8",
-                         "roll_policy", "roll_policy_exec")
+                         "roll_policy", "roll_policy_exec", "guarded_sigma_roll")
         if getattr(m, "intent", None) is not None:
             modes = modes + ("guarded_roll",)
+        if getattr(m, "cont_act", None) is not None:
+            modes = modes + ("cont_guarded_roll",)
     res["plan"] = plan_eval(m, modes=modes)
-    res["greedy"] = plan_eval(m, n_ep=60, modes=("greedy_wxy", "greedy_euclid", "greedy_oracle"))
+    res["greedy"] = plan_eval(m, n_ep=60,
+                              modes=("greedy_wxy", "greedy_form_gauge", "greedy_euclid", "greedy_oracle"))
     if args.eval_failure or args.ens > 1:
         f_modes = ["guarded_sigma"]
         if getattr(m, "intent", None) is not None:

@@ -221,3 +221,62 @@ To break the "high-K (`0.888`) / zero-ranking (`ρ_wxy ≈ −0.04`)" bottleneck
 
 - **Breakthrough on 96×96 PushT (pure tri-source, zero privilege, zero BC)**: `--causal_self` lifts `ρ_wxy` from `−0.037 → +0.506` (matching privileged `+0.518`), cuts `κ_leak` from `0.599 → 0.388` (seed 2 reaches `0.316`), boosts `guarded_sigma` **3.9×** from `0.156 → 0.606` (`0.700 / 0.483 / 0.633`, beating `greedy_wxy` `0.544` on all 3 seeds; `0.680 ± 0.095` on independent seed-456 eval), while keeping 100% OOD/infeasible abstention (`AUROC = 1.00`) and monotonic Risk-Coverage on seeds 0 (`0.80 → 0.87`, `fail_AUC = 0.71`) and 1 (`0.57 → 0.70`, `fail_AUC = 0.68`).
 - **Negative transfer on 32×32 `push`**: on the low-resolution dense-foreground toy domain, `act_idm` pulls capacity toward the pusher `p_a`, hurting `greedy_wxy` (`0.242 → 0.145`) and `ρ_wxy` (`0.424 → 0.381`), though infeasible-goal abstention rises from `0.65 → 0.93`. `--causal_self` is therefore specifically effective when sparse moving foreground objects are drowned out by background pixels (as in 96×96 PushT).
+
+## 10. Multi-step meaning metric (`--roll_sg --multistep_dg`) & continuous action head (`--cont_act`, v1.6)
+
+To break the `H ≥ 2` planning collapse without rotating the encoder and eliminate the ≈11° quantization error of the 33-symbol `do` alphabet, v1.6 introduces:
+1. **`--multistep_dg`**: aligns `d_g` on K-step `RolloutPredictor` endpoints `z_hat_K` (under `torch.no_grad()` + `--roll_sg` so the encoder is never rotated), matching both terminal task cost and K-step progress magnitude/direction.
+2. **`ContinuousActionHead` (`--cont_act`)**: 4-slot Gaussian policy `(μ ∈ [-1,1]², log_std ∈ [-3, 0.5])` over `[z, intent, z*intent, prev_proj(prev_a)]`, deployed as `cont_direct`, `cont_guarded`, and `cont_guarded_roll` (8 local continuous proposals verified by 1-step `pred` or K-step `m.roll` + `d_g`).
+3. **Zero-BC continuous Form refinement (`cont_sigma`) & multi-step Form rollout (`guarded_sigma_roll`)**: `Σ` proposes top-4/top-8 coarse directions, refined by 16 local continuous angle/magnitude perturbations (`cont_sigma`) or K-step `m.roll` + multi-step `d_g` (`guarded_sigma_roll`).
+
+| Group (400 eps, MPS train + CPU eval) | Env | Seeds | K | ρ_wxy | ρ_euc | greedy_wxy | guarded / g_sigma | gs_roll (H=4) | roll_wxy_h4 / h8 | c_dir | c_grd | c_grd_roll | c_sigma |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `v16_push_cont_only` (`--cont_act 0.05`) | push | 0 | 0.841 | 0.590 | +0.544 | 0.433 | — / 0.333 | — | — | 0.100 | **0.533** | — | 0.367 |
+| `v16_push_ms_cont` (`--roll_sg --multistep_dg 1.0 --cont_act 0.05`) | push | 0–2 | 0.850±0.001 | 0.591±0.058 | **+0.586±0.020** | 0.506±0.123 | 0.617 / 0.400 | 0.278±0.028 | 0.117 / 0.067 | 0.089 | **0.544±0.055** | **0.400±0.062** | 0.367±0.036 |
+| **`v16_pusht_ms_cont` (`--roll_sg --multistep_dg 1.0 --cont_act 0.05`)** | **pusht** | **0–2** | **0.868±0.019** | **0.592±0.090** | −0.443±0.109 | 0.778±0.244 | — / 0.772±0.240 | **0.822±0.193** | **0.700 / 0.467** | 0.272 | 0.722±0.117 | **0.772±0.086** | 0.772±0.253 (s0: **0.983**) |
+| `v16_pusht_pure_ms` (`--no_priv_state --causal_self --multistep_dg 0.3`) | pusht | 0–2 | 0.699±0.099 | 0.355±0.070 | −0.050±0.449 | 0.261±0.083 | — / 0.311±0.106 | 0.200±0.152 | 0.072 / 0.067 | — | — | — | **0.328±0.119** |
+
+**Key findings (both breakthroughs and honest boundaries):**
+
+1. **Multi-step `H ≥ 2` collapse broken on 96×96 PushT (`v16_pusht_ms_cont`)**:
+   - `guarded_sigma_roll` (Form `Σ` top-8 + K=4 `m.roll` + multi-step `d_g`) reaches **`0.822 ± 0.193`** (s0 `0.967`, s1 `0.550`, s2 `0.950`), beating 1-step `guarded_sigma` (`0.772`) and `greedy_wxy` (`0.778`) on **3/3 seeds** and edging past privileged `oracle` CEM (`0.811`).
+   - Multi-step CEM recovers dramatically: `roll_wxy_h4 = 0.700 ± 0.116` (**25×** `roll_euclid_h4 = 0.028`) and `roll_wxy_h8 = 0.467 ± 0.108` (**9.3×** `roll_euclid_h8 = 0.050`).
+2. **Continuous action head + multi-step rollout synergy**:
+   - On 96×96 PushT, `cont_direct = 0.272` → `cont_guarded = 0.722 ± 0.117` → **`cont_guarded_roll = 0.772 ± 0.086`** (lowest cross-seed variance; lifts the hardest seed s1 from `0.433` to `0.650`). Pure Form continuous refinement `cont_sigma` hits **`0.983`** (mean 5.6 steps) on seed 0.
+   - On 32×32 `push`, `--roll_sg` fully prevents encoder rotation (`ρ_euc = +0.586 ± 0.020`), `cont_guarded` (`0.544`) beats `cont_direct` (`0.089`) by **6.1×**, and **`cont_guarded_roll` (`0.400 ± 0.062`) beats discrete `guarded_roll` (`0.128 ± 0.028`) by 3.1×** on the exact same `m.roll` — showing that repeating coarse discrete actions K steps causes OOD rollout drift, whereas smooth local continuous proposals stay in-distribution.
+3. **Honest negative boundary (zero-privilege `--no_priv_state` + `--multistep_dg`)**:
+   - When `readout` state anchoring is removed (`v16_pusht_pure_ms`), `multistep_dg = 1.0` initially destabilized S3 `goal_proj` (`suff` 0.11 → 0.37) and S4 metric feedback (`guarded_sigma = 0.222`). Detaching `rgf` in S3 and lowering `--multistep_dg` to `0.3` recovered performance (`guarded_sigma = 0.311`, `cont_sigma = 0.328`), yet still trailed the no-rollout pure tri-source baseline (`0.606`). Unanchored zero-privilege encoders remain sensitive to S4 joint metric feedback from multi-step `d_g`.
+
+## 11. Zero-privilege S4 stabilization (`--s4_stable`) & Gauge-invariant Form distance (`--metric gauge`, v1.6.1)
+
+### 11.1 Root-cause fixes
+1. **Zero-privilege S4 stabilization (`--s4_stable`)**:
+   - In standard S4, `m.meaning` and `m.goal_proj` remained trainable under `l_pred = d_g(p, s_tgt)²` without any `l_metric` anchor. Under `--no_priv_state`, the optimizer exploited this shortcut by rotating `W` and `alpha_net` away from task directions to artificially shrink `l_pred`, causing `κ2` (`0.487`) and `κ4` (`0.644`) to explode.
+   - `--s4_stable` freezes `m.meaning` and `m.goal_proj` during S4, adds light Form-preservation regularization (`0.1·(L_lift + L_sigma)`), clips gradients (`1.0`) at `0.5×` LR, and runs a lightweight S3b Meaning recalibration (`max(100, s3//4)` steps) afterward.
+2. **Gauge-invariant Form distance (`FSQ.dist_form_gauge` & `MeaningSpace(metric="gauge")`)**:
+   - v1.5.0's hard whitening (`--metric white`, `eps_ratio = 1e-3`) amplified near-zero noise directions by ~31× and collapsed `ρ_wxy` to `0.037`.
+   - v1.6.1 replaces hard whitening with **Tikhonov-damped gauge normalization** \(\Sigma_{\text{gauge}}^{-1/2} = V \operatorname{diag}((\lambda_i + \gamma\bar{\lambda})^{-1/2}) V^\top\) (\(\gamma = 1.0\)), applied both in Form space `FSQ.dist_form_gauge(z1, z2)` and in `MeaningSpace(metric="gauge")` (with both `dist` and `readout` aligned in `gauge_norm` coordinates). It is **exact-invariant under the full similarity group `Sim(d)`** (orthogonal rotation, positive scaling, translation; measured `gauge_invariance_err ≈ 2×10⁻⁶`) without amplifying noise directions.
+
+### 11.2 32×32 `push`: Tikhonov `--metric gauge` vs v1.5.0 hard `--metric white` (3 seeds)
+
+| Group (3 seeds, `intent_goal=0.05, sadl=0.01`) | K | κ4 | `fg_k3` | `g_err` | `ρ_wxy` | `ρ_euc` | `ρ_white` | `ρ_euc_gauge` | `ρ_form_gauge` | `guarded` | `g_sigma` | `g_form_gauge` |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `goal+sadl+white` (v1.5.0 hard whitening) | 0.855 | 0.044 | — | — | 0.037 | — | — | — | — | 0.100 | — | — |
+| **`v16_push_gauge`** (`--metric gauge --s4_stable`) | **0.848±0.004** | 0.073±0.012 | **0.135±0.002** | **2.2×10⁻⁶** | **0.314±0.120** | 0.564±0.042 | 0.250±0.012 | **0.588±0.038** | **0.430±0.037** | **0.461±0.016** | 0.250±0.062 | **0.383±0.049** |
+
+- **Cures the whitening collapse**: `ρ_euclid_gauge = 0.588 ± 0.038` beats both raw `ρ_euc = 0.564` and hard-whitened `ρ_white = 0.250` (**2.35×**) on 3/3 seeds; `guarded` jumps **4.6×** over `--metric white` (`0.100 → 0.461 ± 0.016`, cross-seed SD only `0.016`).
+- **Pure Form gauge distance (`guarded_form_gauge`)**: selecting top-8 candidates directly via `d_form_gauge(Σ(z, do), FSQ(s_g))` (bypassing `Lift`) beats `guarded_sigma` on 3/3 seeds (`0.383 ± 0.049` vs `0.250 ± 0.062`, **+0.133**), and `form_gauge_k3` is rock-solid across seeds (`0.135 ± 0.002`).
+
+### 11.3 96×96 PushT zero-privilege pure tri-source + multi-step rollout ablation (3 seeds)
+
+All runs use `--env pusht --sadl 0.01 --no_priv_state --causal_self --roll_w 1.0 --roll_sg --multistep_dg`:
+
+| Group (3 seeds, zero state labels, zero intent head) | K ↑ | κ2 ↓ | κ4 ↓ | `ρ_wxy` ↑ | `greedy_wxy` ↑ | `guarded_sigma` ↑ | `cont_sigma` ↑ | **`gs_roll (H=4)`** ↑ | **`roll_wxy_h4`** ↑ |
+|---|---|---|---|---|---|---|---|---|---|
+| `v16_pusht_pure_ms` (no `s4_stable`, `learned`) | 0.699±0.099 | 0.487±0.273 | 0.644±0.275 | 0.355±0.070 | 0.261±0.083 | 0.311±0.106 | 0.328±0.119 | 0.200±0.152 | 0.072±0.056 |
+| `v16_pusht_pure_s4stable` (`+ --s4_stable`, `learned`) | 0.737±0.058 | 0.180±0.052 | 0.659±0.204 | **0.502±0.149** | 0.367±0.198 | 0.422±0.224 | **0.461±0.291** (s1 **0.850**) | 0.394±0.152 | **0.361±0.102** |
+| **`v16_pusht_pure_s4stable_gauge`** (`+ --s4_stable --metric gauge`) | **0.770±0.035** | **0.111±0.017** | **0.555±0.133** | 0.485±0.124 | **0.461±0.204** | **0.461±0.217** | 0.456±0.232 (s1 **0.783**) | **0.483±0.157** (s1 **0.700**) | 0.356±0.067 |
+
+- **Monotonic additive gains**: adding `--s4_stable` cuts `κ2` by 63%, restores `ρ_wxy` to `0.502`, doubles `guarded_sigma_roll` (`0.200 → 0.394`), and multiplies `roll_wxy_h4` by **5.0×** (`0.072 → 0.361`); seed 1 `cont_sigma` hits **`0.850`** (highest zero-privilege single-seed score in the repo).
+- **Adding `--metric gauge` on top of `--s4_stable`**: lifts `K` to **`0.770 ± 0.035`** (beating the no-rollout pure tri-source baseline `0.759 ± 0.069` with half the variance), slashes `κ2` further to **`0.111 ± 0.017`** (−77% vs baseline), cuts `κ4` by `0.104`, and pushes `guarded_sigma_roll` to **`0.483 ± 0.157`** (**2.4×** over baseline, beating 1-step `guarded_sigma = 0.461`).
+- **Theoretical insight**: when unanchored 96×96 encoders fold nonlinearly (seeds 0/2 have `ρ_euc = −0.19 / −0.55`), unsupervised gauge-invariant distances (`euclid_gauge`, `form_gauge`) also flip sign because they lack goal directionality; combining Tikhonov gauge coordinates with Meaning alignment (`metric="gauge"`) and `--s4_stable` recovers both directionality (`ρ_wxy = +0.485`) and cross-seed stability (`K SD = 0.035`).

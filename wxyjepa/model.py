@@ -74,13 +74,19 @@ class Predictor(nn.Module):
 
 
 class FSQ(nn.Module):
-    """Finite Scalar Quantization（无码本，STE 直通）。"""
+    """Finite Scalar Quantization（无码本，STE 直通）+ 规范不变象距离统计。"""
 
     def __init__(self, d=D, zd=ZD, levels=LEVELS):
         super().__init__()
         self.proj = nn.Linear(d, zd)
         self.levels = levels
         self.half = levels // 2
+        # v1.6 规范不变象距离统计（非持久 buffer，兼容旧 ckpt 严格加载）：
+        # Tikhonov 阻尼规范化 Σ_gauge^{-1/2} = V diag(1/sqrt(λ_i + γ·λ̄)) V^T，
+        # 对 Sim(zd)（任意正交旋转 + 正缩放 + 平移）严格不变且不放大低方差噪声维。
+        self.register_buffer("f_mean", torch.zeros(zd), persistent=False)
+        self.register_buffer("f_gauge_inv_sqrt", torch.eye(zd), persistent=False)
+        self.register_buffer("f_stats_n", torch.zeros(()), persistent=False)
 
     def forward(self, s):
         v = torch.tanh(self.proj(s)) * self.half            # in (-half, half)
@@ -93,6 +99,37 @@ class FSQ(nn.Module):
         with torch.no_grad():
             v = torch.tanh(self.proj(s)) * self.half
             return torch.round(v) / self.half
+
+    @torch.no_grad()
+    def update_form_stats(self, z, momentum=0.99, gamma=1.0):
+        """EMA 更新象码均值与 Tikhonov 阻尼规范化逆平方根矩阵。"""
+        x = z.detach().float()
+        mu = x.mean(0)
+        if self.f_stats_n.item() == 0:
+            m_use = mu
+            xc = x - mu
+            cov = (xc.T @ xc) / max(x.shape[0] - 1, 1)
+            self._fcov_est = cov.clone()
+        else:
+            m_use = momentum * self.f_mean + (1 - momentum) * mu
+            xc = x - m_use
+            cov_b = (xc.T @ xc) / max(x.shape[0] - 1, 1)
+            cov = momentum * self._fcov_est + (1 - momentum) * cov_b
+            self._fcov_est = cov.clone()
+        self.f_mean.copy_(m_use)
+        vals, vecs = torch.linalg.eigh(cov)
+        lam_bar = vals.clamp_min(0.0).mean().clamp_min(1e-8)
+        damped = vals.clamp_min(0.0) + gamma * lam_bar
+        self.f_gauge_inv_sqrt.copy_((vecs * damped.rsqrt().unsqueeze(0)) @ vecs.T)
+        self.f_stats_n += 1
+
+    def gauge_norm(self, z):
+        """把象码映射到 Sim(zd) 规范不变坐标。"""
+        return (z - self.f_mean) @ self.f_gauge_inv_sqrt
+
+    def dist_form_gauge(self, z1, z2):
+        """规范不变象距离（无量纲，对旋转/缩放/平移严格不变，不放大噪声维）。"""
+        return (self.gauge_norm(z1) - self.gauge_norm(z2)).norm(dim=-1)
 
 
 class SymbolicDynamics(nn.Module):
@@ -179,13 +216,14 @@ class MeaningSpace(nn.Module):
 
     def __init__(self, d=D, n_atom=N_ATOM, rho=2.0, clip=True, metric="learned"):
         super().__init__()
-        # metric="white"：义尺度定义在象的规范不变坐标上——先按编码器潜特征的经验协方差
-        # 白化 (z-μ)Σ^{-1/2}，再做义原子投影与 λ 加权。正交旋转 / 整体缩放不改变白化距离，
-        # 对应理论文档命题 2（潜欧氏不是规范不变量 → 义尺度必须是规范不变的）。
-        # 注意：白化统计用非持久 buffer，旧 checkpoint strict 加载不受影响。
+        # metric="white"：v1.5.0 硬白化 (z-μ)Σ^{-1/2}（eps_ratio=1e-3，会放大低方差噪声维）；
+        # metric="gauge"：v1.6 Tikhonov 阻尼规范化 (z-μ)(Σ + γ·λ̄·I)^{-1/2}（γ=1.0），
+        #   同样对 Sim(D)（正交旋转 + 正缩放 + 平移）严格不变，但绝不放大低方差噪声维。
+        # 注意：统计用非持久 buffer，旧 checkpoint strict 加载不受影响。
         self.metric = metric
         self.register_buffer("z_mean", torch.zeros(d), persistent=False)
         self.register_buffer("z_inv_sqrt", torch.eye(d), persistent=False)
+        self.register_buffer("z_gauge_inv_sqrt", torch.eye(d), persistent=False)
         self.register_buffer("z_stats_n", torch.zeros(()), persistent=False)
         self.w_raw = nn.Parameter(torch.randn(d, n_atom) * 0.1)
         self.alpha_net = nn.Sequential(nn.Linear(d + 4, 64), nn.SiLU(), nn.Linear(64, n_atom))
@@ -201,8 +239,8 @@ class MeaningSpace(nn.Module):
         return q * torch.sign(torch.diagonal(r)).unsqueeze(0)
 
     @torch.no_grad()
-    def update_stats(self, s, momentum=0.99, eps_ratio=1e-3):
-        """EMA 更新潜特征均值/协方差的逆平方根（白化用；不反传、不入 state_dict，旧 ckpt 严格加载兼容）。"""
+    def update_stats(self, s, momentum=0.99, eps_ratio=1e-3, gauge_gamma=1.0):
+        """EMA 更新潜特征均值、硬白化逆平方根与 Tikhonov 阻尼规范化逆平方根。"""
         x = s.detach().float()
         mu = x.mean(0)
         if self.z_stats_n.item() == 0:
@@ -218,18 +256,33 @@ class MeaningSpace(nn.Module):
             self._cov_est = cov.clone()
         self.z_mean.copy_(m_use)
         vals, vecs = torch.linalg.eigh(cov)
-        vals = vals.clamp_min(eps_ratio * vals.mean().clamp_min(1e-8))
-        self.z_inv_sqrt.copy_((vecs * vals.rsqrt().unsqueeze(0)) @ vecs.T)
+        vals_pos = vals.clamp_min(0.0)
+        lam_bar = vals_pos.mean().clamp_min(1e-8)
+        vals_white = vals_pos.clamp_min(eps_ratio * lam_bar)
+        self.z_inv_sqrt.copy_((vecs * vals_white.rsqrt().unsqueeze(0)) @ vecs.T)
+        vals_gauge = vals_pos + gauge_gamma * lam_bar
+        self.z_gauge_inv_sqrt.copy_((vecs * vals_gauge.rsqrt().unsqueeze(0)) @ vecs.T)
         self.z_stats_n += 1
 
     def whiten(self, z):
         return (z - self.z_mean) @ self.z_inv_sqrt
 
+    def gauge_norm(self, z):
+        """Tikhonov 阻尼规范不变坐标（严格 Sim(D) 不变，不放大噪声维）。"""
+        return (z - self.z_mean) @ self.z_gauge_inv_sqrt
+
     def alpha(self, s, goal_feat, tau=1.0):
         return F.softmax(self.alpha_net(torch.cat([s, goal_feat], -1)) / tau, -1)
 
     def readout(self, s, alpha):
-        return alpha * (s @ self.atoms())
+        metric = getattr(self, "metric", "learned")
+        if metric == "white":
+            x = self.whiten(s)
+        elif metric == "gauge":
+            x = self.gauge_norm(s)
+        else:
+            x = s
+        return alpha * (x @ self.atoms())
 
     def eigenvalues(self, alpha):
         beta = F.softplus(self.beta_raw) + 1e-3
@@ -246,20 +299,29 @@ class MeaningSpace(nn.Module):
         """义尺度距离 d_g。z, z2: (B,D)；alpha: (B,K)。
 
         metric="learned"：dz = (z-z2) @ W；
-        metric="white"  ：dz = whiten(z-z2) @ W（旋转/缩放不变，见 __init__ 注释）。
+        metric="white"  ：dz = (whiten(z)-whiten(z2)) @ W（v1.5.0 硬白化，会放大噪声）；
+        metric="gauge"  ：dz = (gauge_norm(z)-gauge_norm(z2)) @ W（v1.6 Tikhonov 阻尼规范不变）。
         """
         w = self.atoms()                                # (D,K)
         lam = self.eigenvalues(alpha)                   # (B,K)
-        if getattr(self, "metric", "learned") == "white":
+        metric = getattr(self, "metric", "learned")
+        if metric == "white":
             dz = self.whiten(z) - self.whiten(z2)
+        elif metric == "gauge":
+            dz = self.gauge_norm(z) - self.gauge_norm(z2)
         else:
             dz = z - z2
         dz = dz @ w                                     # (B,K) 义坐标差
         return ((dz ** 2) * lam).sum(-1).clamp_min(0).sqrt()
 
     def dist_euclid_white(self, z, z2):
-        """白化欧氏距离（诊断用：无义原子/无 α 加权）。"""
+        """硬白化欧氏距离（诊断用：无义原子/无 α 加权）。"""
         dz = self.whiten(z) - self.whiten(z2)
+        return dz.norm(dim=1)
+
+    def dist_euclid_gauge(self, z, z2):
+        """Tikhonov 阻尼规范不变欧氏距离（严格 Sim(D) 不变，不放大噪声维）。"""
+        dz = self.gauge_norm(z) - self.gauge_norm(z2)
         return dz.norm(dim=1)
 
     def spectrum_entropy(self, alpha):
@@ -313,7 +375,7 @@ class ContactHead(nn.Module):
 class WXYJEPA(nn.Module):
     def __init__(self, clip_metric=True, cin=2, obs=32, with_intent=False,
                  with_roll=False, roll_k=4, roll_chunk=4, metric="learned", n_ens=1,
-                 with_causal_self=False):
+                 with_causal_self=False, with_cont_act=False):
         self.cin, self.obs = cin, obs
         self.n_ens = int(n_ens)
         super().__init__()
@@ -354,6 +416,12 @@ class WXYJEPA(nn.Module):
             self.intent = IntentActor(d=D, n_do=N_DO)
         else:
             self.intent = None
+        # v1.6 连续动作头（替代 33 符号离散字母表，消除 ≈11° 量化误差；默认不建兼容旧 ckpt）
+        if with_cont_act:
+            from .intent import ContinuousActionHead
+            self.cont_act = ContinuousActionHead(d=D)
+        else:
+            self.cont_act = None
         # Roll-JEPA 组件：时间分解循环预测器 + 双端共享动作块头（默认不建，旧 ckpt 兼容）
         if with_roll:
             from .roll import RolloutPredictor, RollActionPolicy
