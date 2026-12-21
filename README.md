@@ -118,6 +118,34 @@ noted. Raw files: [`results/`](results/); protocol: [`docs/experiments.md`](docs
    (CKA 0.875, rotation R² 0.698 vs identity R² −0.468); `--roll_sg` restores
    `ρ_euclid` from −0.391 to +0.431 but does not rescue planning.
 
+### v1.6 / v1.6.1: multi-step meaning, continuous action head, gauge-invariant Form
+
+3-seed mean ± SD. Full protocol and negative results: [`docs/experiments.md`](docs/experiments.md) §10–11.
+
+**96×96 PushT, zero state labels and zero intent head (`--no_priv_state --causal_self`):**
+
+| Configuration | K ↑ | κ2 ↓ | ρ_wxy ↑ | greedy_wxy ↑ | guarded_sigma ↑ | guarded_sigma_roll (H=4) ↑ | roll_wxy_h4 ↑ |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| v1.5.3 `pusht_pure_tri_causal` (no rollout) | 0.759 ± 0.069 | — | 0.506 ± 0.086 | 0.544 ± 0.116 | 0.606 ± 0.091 | — | — |
+| + `--roll_w 1.0 --roll_sg --multistep_dg 0.3` | 0.699 ± 0.099 | 0.487 ± 0.273 | 0.355 ± 0.070 | 0.261 ± 0.083 | 0.311 ± 0.106 | 0.200 ± 0.152 | 0.072 ± 0.056 |
+| + `--s4_stable` | 0.737 ± 0.058 | 0.180 ± 0.052 | 0.502 ± 0.149 | 0.367 ± 0.198 | 0.422 ± 0.224 | 0.394 ± 0.152 | 0.361 ± 0.102 |
+| **+ `--s4_stable --metric gauge`** | **0.770 ± 0.035** | **0.111 ± 0.017** | 0.485 ± 0.124 | 0.461 ± 0.204 | 0.461 ± 0.217 | **0.483 ± 0.157** | 0.356 ± 0.067 |
+
+**96×96 PushT, privileged reference with multi-step rollout and continuous head (`v16_pusht_ms_cont`):**
+`guarded_sigma_roll (H=4) = 0.822 ± 0.193` (beats 1-step `guarded_sigma = 0.772` and `greedy_wxy = 0.778` on 3/3 seeds),
+`roll_wxy_h4 = 0.700 ± 0.116` (vs `roll_euclid_h4 = 0.028`), `cont_guarded_roll = 0.772 ± 0.086`.
+
+**32×32 `push`:**
+
+| Configuration | K ↑ | ρ_euclid_gauge ↑ | guarded ↑ | guarded_form_gauge ↑ |
+|---|---:|---:|---:|---:|
+| v1.5.0 hard whitening (`--metric white`) | 0.847 | ρ_wxy 0.037 | 0.100 | — |
+| `--metric gauge --s4_stable` | 0.848 ± 0.004 | 0.588 ± 0.038 | 0.461 ± 0.016 | 0.383 ± 0.049 |
+
+- **Continuous head:** on 32×32 `push`, `cont_guarded_roll = 0.400 ± 0.062` vs discrete `guarded_roll = 0.128 ± 0.028` on the same `m.roll`.
+- **Gauge invariance:** the Tikhonov-damped gauge distance is invariant under `Sim(d)` to numerical precision (`gauge_invariance_err ≈ 2×10⁻⁶`) and cures the hard-whitening collapse without amplifying noise directions.
+- **Honest boundary:** zero-privilege multi-step planning is still unstable across seeds (`guarded_sigma_roll` SD ≈ 0.16), and the unanchored encoder can still fold (`ρ_euclid < 0` on seeds 0 and 2).
+
 ### Diagnostic baselines (negative results, do not deploy)
 
 | Run | K | ρ_wxy | Guarded |
