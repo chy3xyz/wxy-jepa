@@ -1,6 +1,6 @@
-# WXY-JEPA 技术规格 v0.1（可执行版）
+# WXY-JEPA 技术规格 v1.5（可执行版）
 
-配套文档：`../WXY-JEPA_三源合恰世界模型方案_v1.md`（理论方案）
+配套文档：`docs/zh/theory_zh.md`（理论方案）
 本文件：**模块接口 / 张量契约 / 阶段契约 / 验收判据 / 实现边界**
 
 ---
@@ -9,31 +9,36 @@
 
 | 层 | 模块 | 类 | 职责 | 频率 |
 |---|---|---|---|---|
-| L0 物 | 编码器 | `Encoder` | 观测 → 潜状态 $s_t$ | 每 step |
+| L0 物 | 编码器 | `Encoder` | 观测 → 潜状态 $s_t$（及投影前 128 维隐特征 $H$） | 每 step |
 | L0 物 | 目标编码器 | `Encoder`(EMA, m=0.995) | 提供 $\bar s_{t+1}$ 作预测目标 | 每 step |
 | L0 物 | 预测器 | `Predictor` | $(s_t,a_t)\mapsto \hat s_{t+1}$，**残差式** $s+0.5g(s,20a)$ | 每 step |
 | L0 物 | 解码器 | `Decoder` | $\hat o=\mathrm{Dec}(\cdot)$，**只当验证器用** | 评估 |
-| L0 物 | 物理读出 | `readout` | $s\mapsto y\in\mathbb{R}^4$（真实 $p_a,p_b$） | 每 step |
-| L1 象 | 量化 | `FSQ` | $s\mapsto z\in[-1,1]^8$（8 级/维，码本 $8^8$） | 每 step |
+| L0 物 | 物理读出 | `readout` | $s\mapsto y\in\mathbb{R}^4$（特权真值 $p_a,p_b$ 监督） | 每 step |
+| L0/F1 | 因子分解头 | `FactorHeads` | 将 $s$ 拆为前后半分别编码 $p_a/p_b$ + 互协方差去耦合（`--factor`） | 可选训练 |
+| L1 象 | 量化 | `FSQ` | $s\mapsto z\in[-1,1]^{16}$（16 级/维，码本 $16^{16}$） | 每 step |
 | L1 象 | 转移 | `SymbolicDynamics` | $(z,\mathrm{do})\mapsto z'$，含 `intervene()` | 每 step |
 | L1 象 | 提升 | `Lift` | $z\mapsto \hat s$（象坐标回到物层，供度量） | 每 step |
 | L1 象 | 逆动力 | `IDM` | $(z_t,z_{t+1})\mapsto$ do 符号（防慢特征坍缩） | 训练 |
 | L1 象 | 关系头 | `EdgeHead` | $z\mapsto$ 接触边存在性（toy 里图退化为 1 条边） | 训练 |
+| L1/F2 | 接触节点 | `ContactHead` | $s\mapsto$ 下一步方块是否被推动（`--contact`，规划加权为负结果） | 可选训练 |
 | L2 义 | 商选择器 | `MeaningSpace.alpha` | $(s,g)\mapsto\alpha\in\Delta^{7}$（8 个义原子权重） | 每 step |
 | L2 义 | 义坐标 | `MeaningSpace.readout` | $R_g(s)=\alpha\odot(W^\top s)$，$W$ 正交 | 每 step |
 | L2 义 | 拉回度量 | `MeaningSpace.eigenvalues/dist` | $\lambda_k=\alpha_k^2\beta_k$，$d_g^2=\sum_k\lambda_k(w_k^\top\Delta)^2$ | 每 step |
 | L2 义 | 充分性探针 | `MeaningSpace.suff` | $R_g\mapsto y$，检验义坐标是否够读回物理量 | 训练 |
-| 规划 | 三源 MPC | `plan_episode` | 象层给 do 先验 → 物层 CEM → 物层反证 | 运行时 |
+| L2/v1.3 | 意图头 | `IntentActor` (`intent.py`) | 4-slot 特征 $\mapsto$ 33 类 do 分布（`--intent_goal` / `--intent_local`） | 可选/部署 |
+| L2/v1.3 | 供需正则 | `sadl_bridge` (`sadl.py`) | 编码器隐特征 $H$ 与潜状态 $s$ 的容量匹配正则（`--sadl`） | 可选训练 |
+| L2/v1.4 | 循环预测/动作块 | `RolloutPredictor` / `RollActionPolicy` (`roll.py`) | K 步时间分解循环预测 + 双端动作块头（`--roll_w` / `--roll_policy_w`，诊断用） | 可选训练 |
+| 规划 | 三源 MPC | `plan_episode` | `guarded`（$G_\eta$ top-k + $d_g$ 复核）/ 贪心 / 符号搜索 / CEM | 运行时 |
 
 ## 2. 张量契约
 
 | 张量 | 形状 | dtype | 说明 |
 |---|---|---|---|
-| `o_t` | `(B,2,32,32)` | f32 | 2 通道：推动者 / 方块 |
+| `o_t` | `(B,2,32,32)` | f32 | 2 通道：推动者 / 方块（PushT 为 `(B,3,96,96)`） |
 | `s_t` | `(B,64)` | f32 | 物层潜状态，VICReg 约束 std≈1 |
 | `a_t` | `(B,2)` | f32 | 连续位移，$\lvert a\rvert\le0.08$ |
-| `do_t` | `(B,)` int64 | — | 5 类符号：右/左/上/下/停 |
-| `z_t` | `(B,8)` | f32 | FSQ 码，值域 $[-1,1]$ |
+| `do_t` | `(B,)` int64 | — | 33 类符号：16 方向 × 2 幅度 + 驻留（`N_DO=33`） |
+| `z_t` | `(B,16)` | f32 | FSQ 码，16 级/维，值域 $[-1,1]$ |
 | `alpha` | `(B,8)` | f32 | 单纯形上的义原子权重 |
 | `lambda` | `(B,8)` | f32 | $\sum_k\lambda_k=1$（固定迹），$\lambda_{\max}/\lambda_{\min}\le\rho=32$ |
 | `M(g)` | 隐式 `(8)` | — | 不显式存 64×64 矩阵：$M=\sum_k\lambda_k w_kw_k^\top$，按谱计算 |
@@ -64,7 +69,7 @@
 | κ2 义读出保持 | < 0.20（实测 0.093） | 抽象是否磨掉了义关心的维度 |
 | κ3 抽象—动力交换 | < 0.20（实测 0.107） | 函子条件（象层是否为忠实商） |
 | κ4 预测—代价一致 | < 0.10（实测 0.067） | 度量能否当规划代价 |
-| K | ≥ 0.85 部署 / 0.70 可用（实测 0.843） | 四项几何平均 |
+| K | ≥ 0.85 部署 / 0.70 可用（实测 0.843） | 加权指数聚合 $\exp(-(0.2\kappa_1+0.2\kappa_2+0.3\kappa_3+0.3\kappa_4))$（不含 $\kappa_1'$） |
 | 排序 ρ / 遗憾 | ρ > 0.55、遗憾 < 0.20（实测 0.637 / 0.132） | 一步动作排序能力 |
 
 

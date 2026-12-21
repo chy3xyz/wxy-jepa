@@ -103,10 +103,12 @@ discriminability must be measured (spectral entropy, ‖Z‖, ranking ρ). See
 
 ## 3. Evaluation in one glance
 
-- **Compatibility `K`**: geometric mean of four κ terms (κ1 Matter–Form
-  round-trip, κ1′ Matter reconstruction, κ2 Meaning readout preservation,
-  κ3 abstraction–dynamics exchange, κ4 prediction–cost consistency). The
-  reported `K` is the geometric mean of the four κ terms used by the code.
+- **Compatibility `K`**: weighted exponential aggregate
+  `K = exp(-(0.2·κ1 + 0.2·κ2 + 0.3·κ3 + 0.3·κ4))` over the four clamped κ terms
+  (κ1 Matter–Form round-trip, κ2 Meaning readout preservation, κ3
+  abstraction–dynamics exchange, κ4 prediction–cost consistency). `κ1′`
+  (pure Matter reconstruction) is reported alongside as a diagnostic baseline
+  and is **not** included in `K`.
 - **One-step ranking**: Spearman ρ and top-1 regret over 33 candidate actions,
   for `wxy` (learned metric), `euclid` (latent L2), `euclid_white` (whitened L2),
   and `oracle` (true physical cost).

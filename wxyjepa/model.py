@@ -312,8 +312,10 @@ class ContactHead(nn.Module):
 
 class WXYJEPA(nn.Module):
     def __init__(self, clip_metric=True, cin=2, obs=32, with_intent=False,
-                 with_roll=False, roll_k=4, roll_chunk=4, metric="learned"):
+                 with_roll=False, roll_k=4, roll_chunk=4, metric="learned", n_ens=1,
+                 with_causal_self=False):
         self.cin, self.obs = cin, obs
+        self.n_ens = int(n_ens)
         super().__init__()
         self.enc = Encoder(cin=cin, obs=obs)
         self.enc_t = Encoder(cin=cin, obs=obs)
@@ -321,6 +323,18 @@ class WXYJEPA(nn.Module):
         for p in self.enc_t.parameters():
             p.requires_grad_(False)
         self.pred = Predictor()
+        # 多预测器集成（n_ens > 1 时启用，实现“义可失败”认知不确定性；默认不建以兼容旧 ckpt）
+        if self.n_ens > 1:
+            self.pred_ens = nn.ModuleList([Predictor() for _ in range(self.n_ens - 1)])
+        else:
+            self.pred_ens = None
+        # 纯自监督本体逆动力学头：(s_t, s_{t+1}) -> 连续动作 a_t（零真值状态监督，默认不建兼容旧 ckpt）
+        if with_causal_self:
+            self.act_idm = nn.Sequential(
+                nn.Linear(D * 2, 128), nn.SiLU(), nn.Linear(128, 2)
+            )
+        else:
+            self.act_idm = None
         self.dec = Decoder(cout=cin, obs=obs)
         self.readout = nn.Sequential(nn.Linear(D, 128), nn.SiLU(), nn.Linear(128, 4))
         self.fsq = FSQ()
@@ -331,6 +345,8 @@ class WXYJEPA(nn.Module):
         self.meaning = MeaningSpace(clip=clip_metric, metric=metric)
         self.factor = FactorHeads()
         self.contact_head = ContactHead()
+        # 纯观测无特权目标特征投影：把潜空间目标差 (s_g - s) 投影到 4 维供 alpha_net 使用
+        self.goal_proj = nn.Linear(D, 4)
         # INTACT 意图头 G_η（共享 local/goal 的 action-law 算子）。默认不建，
         # 保持 v1.2 旧 checkpoint（无 intent.* 键）严格加载兼容。
         if with_intent:
@@ -346,6 +362,43 @@ class WXYJEPA(nn.Module):
         else:
             self.roll = None
             self.policy = None
+        # 规划期属性持久化到 checkpoint（strict=False 兼容旧 ckpt）
+        self.register_buffer("_use_contact_cost", torch.tensor(0, dtype=torch.uint8))
+        self.register_buffer("_contact_w", torch.tensor(0.5, dtype=torch.float32))
+        self.register_buffer("_no_priv_goal", torch.tensor(0, dtype=torch.uint8))
+        self.register_buffer("_no_priv_state", torch.tensor(0, dtype=torch.uint8))
+
+    @property
+    def use_contact_cost(self):
+        return bool(self._use_contact_cost.item())
+
+    @use_contact_cost.setter
+    def use_contact_cost(self, val):
+        self._use_contact_cost.fill_(1 if val else 0)
+
+    @property
+    def contact_w(self):
+        return float(self._contact_w.item())
+
+    @contact_w.setter
+    def contact_w(self, val):
+        self._contact_w.fill_(float(val))
+
+    @property
+    def no_priv_goal(self):
+        return bool(self._no_priv_goal.item())
+
+    @no_priv_goal.setter
+    def no_priv_goal(self, val):
+        self._no_priv_goal.fill_(1 if val else 0)
+
+    @property
+    def no_priv_state(self):
+        return bool(self._no_priv_state.item())
+
+    @no_priv_state.setter
+    def no_priv_state(self, val):
+        self._no_priv_state.fill_(1 if val else 0)
 
     @torch.no_grad()
     def ema_update(self, m=0.99):
@@ -355,9 +408,74 @@ class WXYJEPA(nn.Module):
     def encode(self, o, target=False):
         return (self.enc_t if target else self.enc)(o)
 
-    def goal_feat(self, state, goal):
-        """义条件输入：[目标位置, 方块->目标的相对向量]"""
-        return torch.cat([goal, state[:, 2:4] - goal], -1)
+    def goal_feat(self, state, goal, latent=None, goal_latent=None):
+        """义条件输入：
+        - 默认：[goal, state[:,2:4] - goal]（特权真值方块位置）
+        - no_priv_goal=True：[goal, readout(latent)[:,2:4] - goal]
+        - no_priv_state=True：goal_proj(goal_latent - latent)（纯潜空间，零物理坐标输入）
+        """
+        if self.no_priv_state and latent is not None and goal_latent is not None:
+            return self.goal_proj(goal_latent.detach() - latent.detach())
+        if self.no_priv_goal and latent is not None:
+            pb = self.readout(latent.detach())[:, 2:4]
+        else:
+            pb = state[:, 2:4]
+        return torch.cat([goal, pb - goal], -1)
+
+    def predict_ensemble(self, s, a):
+        """返回多预测器集成输出 (M, B, D)，第 0 个为主预测器 self.pred。"""
+        preds = [self.pred(s, a)]
+        if self.pred_ens is not None:
+            for p_net in self.pred_ens:
+                preds.append(p_net(s, a))
+        return torch.stack(preds, dim=0)
+
+    @torch.no_grad()
+    def assess_uncertainty(self, o, s, s_g, alpha, A, do_idx=None, og=None):
+        """三源不确定性与可失败诊断（单步候选集，s:(1,D), A:(K,2)）。
+
+        返回 dict:
+          u_matter     : 物层当前帧自重建相对残差 ||dec(s) - o|| / (||o|| + 1e-6)
+          u_goal_matter: 物层目标帧自重建相对残差 ||dec(s_g) - og|| / (||og|| + 1e-6)（不可行目标检测）
+          u_form       : 象-物对易子分歧 ||pred(s,a) - lift(sigma(fsq(s),do))|| / (||s|| + 1e-6)
+          u_ens        : 义层集成预测在 d_g 上的绝对标准差（避免 OOD 时分母 d_mean 膨胀掩盖分歧）
+          u_ens_min    : 最优候选动作的集成 d_g 绝对标准差
+          u_total      : 综合风险分（供弃权/不可行目标判定使用）
+        """
+        o_hat = self.dec(s)
+        u_matter = float(torch.norm((o_hat - o).flatten(1), dim=1) /
+                         (torch.norm(o.flatten(1), dim=1) + 1e-6))
+        if og is not None:
+            og_hat = self.dec(s_g)
+            u_goal_matter = float(torch.norm((og_hat - og).flatten(1), dim=1) /
+                                  (torch.norm(og.flatten(1), dim=1) + 1e-6))
+        else:
+            u_goal_matter = 0.0
+        k = A.shape[0]
+        s_exp = s.expand(k, -1)
+        sg_exp = s_g.expand(k, -1)
+        al_exp = alpha.expand(k, -1)
+        ens_p = self.predict_ensemble(s_exp, A)                  # (M, K, D)
+        d_all = torch.stack([self.meaning.dist(ens_p[i], sg_exp, al_exp)
+                             for i in range(ens_p.shape[0])], dim=0)  # (M, K)
+        if ens_p.shape[0] > 1:
+            d_std = d_all.std(dim=0, unbiased=False)             # (K,)
+            best_i = int(d_all[0].argmin())
+            u_ens = float(d_std.mean())
+            u_ens_min = float(d_std[best_i])
+        else:
+            u_ens = 0.0
+            u_ens_min = 0.0
+        if do_idx is not None:
+            z0 = self.fsq.quantize(s).expand(k, -1)
+            s_lift = self.lift(self.sigma(z0, do_onehot(do_idx)))
+            u_form = float((torch.norm(ens_p[0] - s_lift, dim=1) /
+                            (torch.norm(s_exp, dim=1) + 1e-6)).mean())
+        else:
+            u_form = 0.0
+        u_total = u_matter + u_goal_matter + u_form + 2.0 * u_ens
+        return dict(u_matter=u_matter, u_goal_matter=u_goal_matter, u_form=u_form,
+                    u_ens=u_ens, u_ens_min=u_ens_min, u_total=u_total)
 
 
 def do_onehot(idx):

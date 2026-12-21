@@ -1,8 +1,9 @@
-import numpy as np, torch
+import os, sys, numpy as np, torch
 from wxyjepa import env
 from wxyjepa.model import WXYJEPA, do_onehot
 torch.set_num_threads(4)
-m = WXYJEPA(); m.load_state_dict(torch.load("results/model.pt")); m.eval()
+ckpt = sys.argv[1] if len(sys.argv) > 1 else ("results/model_main.pt" if os.path.exists("results/model_main.pt") else "results/model.pt")
+m = WXYJEPA(); m.load_state_dict(torch.load(ckpt, map_location="cpu", weights_only=False), strict=False); m.eval()
 d = env.collect(n_episodes=40, seed=7)
 s = torch.as_tensor(d["s"]); s2 = torch.as_tensor(d["s2"]); a = torch.as_tensor(d["a"])
 with torch.no_grad():

@@ -4,6 +4,23 @@ All notable changes to WXY-JEPA are documented here. The project is a
 research prototype; version numbers track the experimental milestones in
 [`docs/experiments.md`](docs/experiments.md).
 
+## [1.5.3] — 2026-12-21
+
+Tri-source "Coherence / 合恰" audit fixes, Form-in-the-loop planning, fallible Meaning, and zero-privilege PushT breakthrough.
+
+### Added
+- **Form-in-the-loop planning**: `guarded_sigma`, `guarded_sigma2`, and `guarded_hybrid` modes in `wxyjepa/train.py`.
+- **Full privilege removal (`--no_priv_state`) & zero-privilege causal salience (`--causal_self`)**: foreground/frame-difference weighted reconstruction, proprioceptive continuous `act_idm`, counterfactual action-contrastive predictor loss, and S3 one-step scalar progress alignment.
+- **Fallible Meaning & Matter resistance (`--ens 3 --eval_failure`)**: bootstrap predictor ensemble `pred_ens`, three-source uncertainty `assess_uncertainty()` (`u_matter`, `u_goal_matter`, `u_form`, `u_ens`), Risk-Coverage & OOD/infeasible abstention benchmark `failure_eval()`.
+- **Built-in Form/Meaning diagnostics**: `fsq_unique_codes`, `fsq_usage_ratio`, `fsq_perplexity`, `fsq_active_dims`, `fsq_equiv_cost_ratio`, and closed-form ridge-probe `kappa_leak` inside `evaluate()`.
+- **Engineering & CI**: `scripts/aggregate_results.py`, `plot_tri_source.py` (`docs/assets/tri_source_results.png`), persistent planning buffers in checkpoints, self-contained inline eigvalsh/SVD reference fixture in `scripts/test_intact_sadl.py` (now run in CI), and MPS-train + CPU-eval acceleration.
+
+### Fixed
+- Unified compatibility `K` formula across `SPEC.md`, `README_zh.md`, `docs/architecture.md`, and `docs/experiments.md` (`K = exp(-(0.2κ1+0.2κ2+0.3κ3+0.3κ4))`, excluding `κ1′`).
+- Updated `SPEC.md` to v1.5 (FSQ 16×16, 33 `do` symbols, v1.3–v1.5 modules, privileged supervision disclosure).
+- Fixed `--ablate-only` and `scripts/diag*.py` checkpoint path handling (`--ckpt` / fallback to `results/model_main.pt`).
+- Archived previously unreported JSON experiments (`factor`, `leak`, `contact_sweep`, `kappa_coh`, `rho_sweep`, `blind_spot`) in `docs/experiments.md`.
+
 ## [1.5.0] — 2026-12-19
 
 Code audit against the v2.0 tri-source theory revision (ten revisions, four propositions).

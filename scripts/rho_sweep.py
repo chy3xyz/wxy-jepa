@@ -1,10 +1,11 @@
 """各向异性上界 ρ 的权衡扫描：排序精度 vs 相干偏置 vs 闭环成功率。"""
-import json
+import json, os, sys
 import numpy as np, torch
 from wxyjepa import env, train
 from wxyjepa.model import N_DO
 torch.set_num_threads(4)
-m = train.WXYJEPA(); m.load_state_dict(torch.load("results/model.pt")); m.eval()
+ckpt = sys.argv[1] if len(sys.argv) > 1 else ("results/model_main.pt" if os.path.exists("results/model_main.pt") else "results/model.pt")
+m = train.WXYJEPA(); m.load_state_dict(torch.load(ckpt, map_location="cpu", weights_only=False), strict=False); m.eval()
 rB = np.random.default_rng(9); rG = np.random.default_rng(321)
 Sb = [env.random_start(rB) for _ in range(100)]
 Sg = [env.random_start(rG) for _ in range(48)]

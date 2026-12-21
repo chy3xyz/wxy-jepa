@@ -17,15 +17,16 @@ structure** over benchmark chasing.
 
 ## Next (v1.6)
 
-- [ ] **PushT 3-seed run** to check whether guarded(k=8) optimum transfers to 96×96.
+- [x] **PushT 3-seed run** to check whether guarded(k=8) optimum transfers to 96×96
+      (done in v1.5.1: `guarded=0.678`, while Form-in-the-loop `guarded_sigma=0.744` and `guarded_hybrid=0.761`).
 - [ ] **Multi-step meaning metric**: learn `d_g` over h-step predictions without
       rotating the encoder (continue the `--roll_sg` line).
 - [ ] **Continuous action head** replacing the 33-symbol alphabet, so quantization
       error (≈11°) is no longer a planning confound.
 - [ ] **Gauge-invariant Form distance**: cross-seed stable metric, evaluated by
       rank correlation and planning, not absolute κ4.
-- [ ] **Unified result aggregator**: one command to regenerate every table in
-      `docs/experiments.md` from `results/*.json`.
+- [x] **Unified result aggregator**: `scripts/aggregate_results.py` aggregates
+      `results/*.json` into Markdown tables and multi-seed summaries.
 
 ## Later (v2.x)
 

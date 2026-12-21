@@ -6,11 +6,12 @@
 
 **物层给观测 · 象层守恒商集不变量 · 义层驱动预测与规划**
 
+[![CI](https://github.com/chy3xyz/wxy-jepa/actions/workflows/ci.yml/badge.svg)](https://github.com/chy3xyz/wxy-jepa/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-blue.svg)](https://www.python.org/)
 [![PyTorch 2.x](https://img.shields.io/badge/PyTorch-2.x-ee4c2c.svg)](https://pytorch.org/)
-[![CPU-first](https://img.shields.io/badge/Runs%20on-CPU-success.svg)](#快速开始)
-[![Status: Research Prototype](https://img.shields.io/badge/Status-Research%20Prototype-orange.svg)](#已知边界)
+[![CPU & Apple MPS](https://img.shields.io/badge/Runs%20on-CPU%20%7C%20Apple%20MPS-success.svg)](#快速开始)
+[![GitHub stars](https://img.shields.io/github/stars/chy3xyz/wxy-jepa?style=social)](https://github.com/chy3xyz/wxy-jepa)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
 [English](README.md) · [简体中文](README_zh.md) · [文档](docs/) · [理论](docs/zh/theory_zh.md) · [实验](docs/experiments.md) · [复现](docs/reproduction.md) · [使用场景](docs/usage_scenarios.md)
@@ -26,6 +27,8 @@
 > 变更记录见 [CHANGELOG.md](CHANGELOG.md)，贡献指南见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ![WXY-JEPA 架构图](docs/assets/architecture.svg)
+
+![WXY-JEPA v1.5.3 三源合恰核心实验结果](docs/assets/tri_source_results.png)
 
 ### 快速开始
 
@@ -84,11 +87,12 @@ SPEC.md      模块接口 / 张量契约 / 验收判据 / 实现边界
 | κ2 义读出保持 | 0.093 | 抽象磨掉义维度的程度 |
 | κ3 抽象—动力交换 | 0.107 | 函子条件偏差 |
 | κ4 预测—代价一致 | 0.067 | 度量与任务代价的偏差 |
-| **K 合恰度** | **0.843** | 四项几何平均 |
-| 排序 ρ（WXY / 欧氏 / oracle） | 0.637 / 0.355 / 0.662 | 一步动作代价排序的 Spearman |
+| **K 合恰度** | **0.843** | 加权指数 $\exp(-(0.2\kappa_1+0.2\kappa_2+0.3\kappa_3+0.3\kappa_4))$（不含 κ1′） |
+| 排序 ρ（WXY / 欧氏 / oracle） | 0.637 / 0.355 / 0.662 | 一步动作代价排序的 Spearman（注：goal+sadl 下为 0.569 vs 0.562） |
 | top-1 遗憾（同上） | 0.132 / 0.358 / 0.063 | 选错动作的代价 |
 | 闭环·贪心（300 局）| 0.517 / 0.483 / 0.703 | WXY / 欧氏 / oracle（SE≈0.029） |
 | 闭环·CEM H=3（60 局）| 0.22 / 0.38 / 0.00 / 0.63 | WXY / 欧氏 / 欧氏H=8 / oracle |
+| **未达标补充项**：κ_coh / κ5 / κ_leak | **0.566 / 0.431 / 0.466** | 验收阈值分别为 `<0.30` / `<0.35` / `<0.10`（均未达标，见 `SPEC.md` §4.1） |
 
 ## 四个结论（含两个负面结论）
 
@@ -101,7 +105,7 @@ SPEC.md      模块接口 / 张量契约 / 验收判据 / 实现边界
 
 ## 已知边界
 
-见 `SPEC.md` §5：小型 CNN 而非 ViT、图结构退化为 1 条边、动作字母表为 16 方向 × 2 幅度 + 驻留 = 33 符号（≈11° 量化误差），义原子为学习方向而非语义预设、粘着接触物理、义原子为学习方向而非语义预设。这些是为了让整套闭环在 CPU 上可验证结构，而不是可比的 benchmark 结果。
+见 `SPEC.md` §5：小型 CNN 而非 ViT、图结构退化为 1 条边、动作字母表为 16 方向 × 2 幅度 + 驻留 = 33 符号（≈11° 量化误差）、义原子为学习方向而非语义预设、粘着接触物理，且当前原型在 `readout`/`suff`/`factor` 与默认 `goal_feat` 中使用了特权真值状态监督（非纯自监督；可用 `--no_priv_goal` 消融）。这些是为了让整套闭环在 CPU 上可验证结构，而不是可比的 benchmark 结果。
 
 ---
 
@@ -216,3 +220,11 @@ local 分支是负结果（--intent_local 单独开把 CEM-wxy 拉到 0.10、排
   local-only 的 wxy CEM 0.100→0.283、greedy 0.133→0.300、K 0.8495→0.8345——治好"义伤象"，但 local 仍无增益。
 - **诊断口径修正**：`kappa4` 单项可被"分布量级对齐"骗过（white 模型 κ4 0.091 优于 base 0.074，但 ρ_wxy 仅 0.037）；
   强制与 Spearman ρ 并报；`ranking_eval` 默认加 `euclid_white` 对照。
+
+### v1.5.1–v1.5.3 增补：三源“合恰”审计修复、象层入回路、义可失败与纯三源 PushT 突破
+
+- **文档/代码/CI 一致性收口**：修正 `K` 公式说明、同步 `SPEC.md` 至 v1.5、持久化规划属性到 ckpt、自包含 `test_intact_sadl.py` 参考校验并纳入 CI、新增 `scripts/aggregate_results.py` 聚合器与 `evaluate()` 内建 `fsq_perplexity` / `fsq_equiv_cost_ratio` / `kappa_leak`。
+- **三条可证伪审计实验（`push` 域）**：打乱 `do` 标签使 `guarded` 跌至 `0.383±0.059`（证实 `push` 域增益来自脚本监督）；held-out 种子 3–5 上 `guarded` 回落至 `0.494–0.506`（原 s0–s2 存在选择偏差）。
+- **象层 `Σ` 入回路与 96×96 PushT 3-seed**：新增 `guarded_sigma` / `guarded_hybrid`；在带特权 PushT 上三颗种子全部反超 `guarded`（`0.744` / `0.761` vs `0.678`）。
+- **义可失败与物的抵抗（`--ens 3 --eval_failure`）**：引入 3-member 集成预测器 + 物层当前/目标帧残差 + 象层对易子分歧，实现正常局 Risk-Coverage 单调上升（PushT `0.92→0.97`，`fail_AUC=0.75`）与 25% 遮挡噪声 / 不可行目标 **`90%–100%` 自动拒答（AUROC 0.90–1.00）**。
+- **纯三源自监督闭环突破（`--no_priv_state --causal_self`，零真值状态 + 零意图头）**：在 96×96 PushT 上把 `ρ_wxy` 从 `−0.037` 拉升至 **`+0.506±0.086`**、`κ_leak` 从 `0.599` 压至 **`0.388±0.077`**、`guarded_sigma` 从 `0.156` 跃升 **3.9×** 至 **`0.606±0.091`**（独立测试集 **`0.680±0.095`**，3/3 种子反超 `greedy_wxy`）且保持 100% OOD/不可行拒答（详见 [docs/experiments.md](docs/experiments.md) §7–§9）。

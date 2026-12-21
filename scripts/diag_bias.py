@@ -1,9 +1,10 @@
 """闭环为何反转：度量的系统性偏置 vs 随机误差。"""
-import numpy as np, torch
+import os, sys, numpy as np, torch
 from wxyjepa import env, train
 from wxyjepa.model import N_DO
 torch.set_num_threads(4)
-m = train.WXYJEPA(); m.load_state_dict(torch.load("results/model.pt")); m.eval()
+ckpt = sys.argv[1] if len(sys.argv) > 1 else ("results/model_main.pt" if os.path.exists("results/model_main.pt") else "results/model.pt")
+m = train.WXYJEPA(); m.load_state_dict(torch.load(ckpt, map_location="cpu", weights_only=False), strict=False); m.eval()
 rng = np.random.default_rng(9)
 A = np.stack([env.do_to_action(i) for i in range(N_DO)])
 angles = np.arctan2(A[:, 1], A[:, 0])

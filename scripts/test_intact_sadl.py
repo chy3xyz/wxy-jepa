@@ -31,47 +31,90 @@ def load_official(sadl_root):
     return mod
 
 
+def _ref_excitation_capacity(x, snr=9.0, eps=1e-6):
+    """自包含参考实现（用对称特征值分解交叉校验 slogdet 实现，不再依赖外部目录）。"""
+    flat = x.reshape(-1, x.shape[-1]).double()
+    n, d = flat.shape
+    c = flat - flat.mean(dim=0, keepdim=True)
+    cov = (c.T @ c) / float(n)
+    energy = flat.square().mean().clamp_min(eps)
+    eig = torch.linalg.eigvalsh(cov / energy).clamp_min(0.0)
+    cap = (torch.log1p(snr * eig).sum() / (d * np.log1p(snr))).clamp(0.0, 1.0)
+    cef = (cov.diagonal().mean() / energy).clamp(0.0, 1.0)
+    return cap.float(), cef.float()
+
+
+def _ref_canonical_capacity(h, z, ridge=1e-3, snr=9.0, eps=1e-6):
+    """自包含参考实现（用广义特征值 / SVD 交叉校验 Cholesky CCA 实现）。"""
+    hf = h.reshape(-1, h.shape[-1]).double()
+    zf = z.reshape(-1, z.shape[-1]).double()
+    n = hf.shape[0]
+    hc = hf - hf.mean(dim=0, keepdim=True)
+    zc = zf - zf.mean(dim=0, keepdim=True)
+    sh = (hc.T @ hc) / float(n)
+    sz = (zc.T @ zc) / float(n)
+    shz = (hc.T @ zc) / float(n)
+    ah = sh + ridge * sh.diagonal().mean().clamp_min(eps) * torch.eye(hf.shape[1], dtype=torch.float64)
+    az = sz + ridge * sz.diagonal().mean().clamp_min(eps) * torch.eye(zf.shape[1], dtype=torch.float64)
+    eh, uh = torch.linalg.eigh(ah)
+    ez, uz = torch.linalg.eigh(az)
+    wh = uh @ torch.diag(eh.clamp_min(1e-12).rsqrt()) @ uh.T
+    wz = uz @ torch.diag(ez.clamp_min(1e-12).rsqrt()) @ uz.T
+    svals = torch.linalg.svdvals(wh @ shz @ wz).clamp(0.0, 1.0)
+    rank = min(hf.shape[1], zf.shape[1])
+    cap = (torch.log1p(snr * (svals ** 2)).sum() / (rank * np.log1p(snr))).clamp(0.0, 1.0)
+    return cap.float()
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--official", default="/tmp/ref/SADL")
+    ap.add_argument("--official", default="")
     args = ap.parse_args()
     torch.manual_seed(0)
-    off = load_official(args.official)
+    off = load_official(args.official) if args.official else None
 
-    # ---------------- 1) SADL 公式对照官方 ----------------
+    # ---------------- 1) SADL 公式对照（官方或内联独立特征值参考实现） ----------------
     n, dh, dz = 512, 128, 64
     h = torch.randn(n, dh, requires_grad=True)
     z = torch.randn(n, dz, requires_grad=True)
+    our_exc_h, our_cef_h = excitation_capacity(h.detach())
+    our_exc_z, _ = excitation_capacity(z.detach())
+    our_tr = canonical_capacity(h.detach(), z.detach())
     if off is not None:
-        off_exc_h, off_cef_h = off._relative_excitation_capacity_fraction(h.detach().unsqueeze(0), snr=9.0, eps=1e-6)
-        off_exc_z, _ = off._relative_excitation_capacity_fraction(z.detach().unsqueeze(0), snr=9.0, eps=1e-6)
-        off_tr, _, _ = off._canonical_capacity_fraction(h.detach().unsqueeze(0), z.detach().unsqueeze(1),
+        ref_exc_h, ref_cef_h = off._relative_excitation_capacity_fraction(h.detach().unsqueeze(0), snr=9.0, eps=1e-6)
+        ref_exc_z, _ = off._relative_excitation_capacity_fraction(z.detach().unsqueeze(0), snr=9.0, eps=1e-6)
+        ref_tr, _, _ = off._canonical_capacity_fraction(h.detach().unsqueeze(0), z.detach().unsqueeze(1),
                                                         ridge=1e-3, snr=9.0, eps=1e-6)
-        our_exc_h, our_cef_h = excitation_capacity(h.detach())
-        our_exc_z, _ = excitation_capacity(z.detach())
-        our_tr = canonical_capacity(h.detach(), z.detach())
-        print(f"[SADL vs official N=512]  F_exc(H): ours={our_exc_h:.6f} off={off_exc_h:.6f} | "
-              f"F_exc(Z): ours={our_exc_z:.6f} off={off_exc_z:.6f} | "
-              f"F_tr: ours={our_tr:.6f} off={off_tr:.6f}")
-        assert abs(our_exc_h.item() - off_exc_h.item()) < 1e-5
-        assert abs(our_exc_z.item() - off_exc_z.item()) < 1e-5
-        assert abs(our_tr.item() - off_tr.item()) < 1e-5
+        src_name = "official"
     else:
-        print("[SADL] 未找到官方参考，跳过对照")
+        ref_exc_h, ref_cef_h = _ref_excitation_capacity(h.detach())
+        ref_exc_z, _ = _ref_excitation_capacity(z.detach())
+        ref_tr = _ref_canonical_capacity(h.detach(), z.detach())
+        src_name = "inline-ref"
+    print(f"[SADL vs {src_name} N=512]  F_exc(H): ours={our_exc_h:.6f} ref={ref_exc_h:.6f} | "
+          f"F_exc(Z): ours={our_exc_z:.6f} ref={ref_exc_z:.6f} | "
+          f"F_tr: ours={our_tr:.6f} ref={ref_tr:.6f}")
+    assert abs(our_exc_h.item() - ref_exc_h.item()) < 1e-5
+    assert abs(our_cef_h.item() - ref_cef_h.item()) < 1e-5
+    assert abs(our_exc_z.item() - ref_exc_z.item()) < 1e-5
+    assert abs(our_tr.item() - ref_tr.item()) < 1e-5
 
-    # ---------------- 2) 小 batch（N=64，训练时的真实规模）也与官方一致 ----------------
+    # ---------------- 2) 小 batch（N=64，训练时的真实规模）也与参考一致 ----------------
     hs = torch.randn(64, dh)
     zs = torch.randn(64, dz)
     ex_small, _ = excitation_capacity(hs)
     tr_small = canonical_capacity(hs, zs)
     if off is not None:
-        ex_small_off, _ = off._relative_excitation_capacity_fraction(hs.unsqueeze(0), snr=9.0, eps=1e-6)
-        tr_small_off, _, _ = off._canonical_capacity_fraction(hs.unsqueeze(0), zs.unsqueeze(1),
+        ex_small_ref, _ = off._relative_excitation_capacity_fraction(hs.unsqueeze(0), snr=9.0, eps=1e-6)
+        tr_small_ref, _, _ = off._canonical_capacity_fraction(hs.unsqueeze(0), zs.unsqueeze(1),
                                                               ridge=1e-3, snr=9.0, eps=1e-6)
-        print(f"[SADL small N=64]  F_exc ours={ex_small:.5f} off={ex_small_off:.5f} | "
-              f"F_tr ours={tr_small:.5f} off={tr_small_off:.5f}")
-        assert abs(ex_small.item() - ex_small_off.item()) < 1e-5
-        assert abs(tr_small.item() - tr_small_off.item()) < 1e-5
+    else:
+        ex_small_ref, _ = _ref_excitation_capacity(hs)
+        tr_small_ref = _ref_canonical_capacity(hs, zs)
+    print(f"[SADL small N=64]  F_exc ours={ex_small:.5f} ref={ex_small_ref:.5f} | "
+          f"F_tr ours={tr_small:.5f} ref={tr_small_ref:.5f}")
+    assert abs(ex_small.item() - ex_small_ref.item()) < 1e-5
+    assert abs(tr_small.item() - tr_small_ref.item()) < 1e-5
 
     # ---------------- 3) 梯度只走 H、不走 Z；需求正则 = vicreg ----------------
     h2 = h.detach().clone().requires_grad_(True)

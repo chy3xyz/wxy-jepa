@@ -2,9 +2,11 @@ cff-version: 1.2.0
 message: "If you use WXY-JEPA in your research, please cite this software."
 type: software
 title: "WXY-JEPA: A Minimal Tri-Source (Matter-Form-Meaning) World Model on Joint Embedding Predictive Architectures"
-version: 1.5.0
+version: 1.5.3
 date-released: 2026-12-21
 license: MIT
+repository-code: "https://github.com/chy3xyz/wxy-jepa"
+url: "https://github.com/chy3xyz/wxy-jepa"
 abstract: >-
   WXY-JEPA is a minimal, CPU-runnable research prototype that instantiates
   JEPA-style predictive world models through a three-source framework:

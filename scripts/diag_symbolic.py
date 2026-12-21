@@ -1,9 +1,10 @@
 """诊断：象层（Σ）到底能不能排名动作？"""
-import numpy as np, torch
+import os, sys, numpy as np, torch
 from wxyjepa import env, train
 from wxyjepa.model import N_DO, do_onehot
 torch.set_num_threads(4)
-m = train.WXYJEPA(); m.load_state_dict(torch.load("results/model.pt")); m.eval()
+ckpt = sys.argv[1] if len(sys.argv) > 1 else ("results/model_main.pt" if os.path.exists("results/model_main.pt") else "results/model.pt")
+m = train.WXYJEPA(); m.load_state_dict(torch.load(ckpt, map_location="cpu", weights_only=False), strict=False); m.eval()
 rng = np.random.default_rng(5)
 A = torch.as_tensor(np.stack([env.do_to_action(i) for i in range(N_DO)]), dtype=torch.float32)
 rows = {"sigma(1步)": [], "pred(1步)": [], "sigma(3步)": [], "euclid_sigma": []}

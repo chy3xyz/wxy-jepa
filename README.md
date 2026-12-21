@@ -6,18 +6,26 @@
 
 **Matter (物) gives observation · Form (象) keeps quotient invariants · Meaning (义) drives prediction and planning**
 
+[![CI](https://github.com/chy3xyz/wxy-jepa/actions/workflows/ci.yml/badge.svg)](https://github.com/chy3xyz/wxy-jepa/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-blue.svg)](https://www.python.org/)
 [![PyTorch 2.x](https://img.shields.io/badge/PyTorch-2.x-ee4c2c.svg)](https://pytorch.org/)
-[![CPU-first](https://img.shields.io/badge/Runs%20on-CPU-success.svg)](#quickstart)
-[![Status: Research Prototype](https://img.shields.io/badge/Status-Research%20Prototype-orange.svg)](#design-boundaries)
+[![CPU & Apple MPS](https://img.shields.io/badge/Runs%20on-CPU%20%7C%20Apple%20MPS-success.svg)](#quickstart)
+[![GitHub stars](https://img.shields.io/github/stars/chy3xyz/wxy-jepa?style=social)](https://github.com/chy3xyz/wxy-jepa)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
-[English](README.md) · [简体中文](README_zh.md) · [Docs](docs/) · [Theory](docs/theory.md) · [Experiments](docs/experiments.md)
+[English](README.md) · [简体中文](README_zh.md) · [Docs](docs/) · [Theory](docs/theory.md) · [Experiments](docs/experiments.md) · [Roadmap](docs/roadmap.md)
 
 </div>
 
 ---
+
+> **🔥 What's New in v1.5.3 (Dec 2026)**
+> - **Zero-Privilege Pure Tri-Source Breakthrough on PushT 96×96 (`--no_priv_state --causal_self`)**: With **zero ground-truth state labels** and **zero scripted-expert intent BC**, `ρ_wxy` jumps from `−0.037 → +0.506`, `κ_leak` drops from `0.599 → 0.388`, and Form-in-the-loop `guarded_sigma` jumps **3.9×** (`0.156 → 0.606`, independent seed-456 eval **`0.680`**), beating `greedy_wxy` on all 3 seeds.
+> - **Fallible Meaning & Matter Resistance (`--ens 3 --eval_failure`)**: 3-member bootstrap ensemble + Matter/Form residuals achieve monotonic Risk-Coverage (`0.92 → 0.97`, `fail_AUROC = 0.75`) and **100% automatic abstention (`AUROC = 1.00`)** on 25% occluded/noisy observations and physically infeasible goals.
+> - **Honest Falsification Audit**: Published shuffled-`do` ablation (`guarded: 0.667 → 0.383`), held-out seeds 3–5 (`0.494–0.506`), FSQ codebook perplexity/equivalence metrics, and a one-command [`scripts/aggregate_results.py`](scripts/aggregate_results.py) aggregator.
+
+![WXY-JEPA v1.5.3 Tri-Source Results](docs/assets/tri_source_results.png)
 
 WXY-JEPA is a **minimal, CPU-runnable research prototype** of a JEPA-style world
 model organized around a three-source ontology. It is small enough to train on a
@@ -241,10 +249,11 @@ If you use WXY-JEPA in your research, please cite it using
 
 ```bibtex
 @software{wxyjepa2026,
-  title  = {WXY-JEPA: A Minimal Tri-Source (Matter-Form-Meaning) World Model on Joint Embedding Predictive Architectures},
-  author = {{WXY-JEPA Contributors}},
-  year   = {2026},
-  version = {1.5.0},
+  title   = {WXY-JEPA: A Minimal Tri-Source (Matter-Form-Meaning) World Model on Joint Embedding Predictive Architectures},
+  author  = {{WXY-JEPA Contributors}},
+  year    = {2026},
+  version = {1.5.3},
+  url     = {https://github.com/chy3xyz/wxy-jepa},
   license = {MIT}
 }
 ```

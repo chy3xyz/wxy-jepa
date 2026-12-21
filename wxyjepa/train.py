@@ -89,12 +89,13 @@ def _xcorr(x, y):
     return ((x.t() @ y) / x.shape[0]).pow(2).mean()
 
 
-def intent_losses(m, b, s_t, s_t1=None, local_detach=False):
+def intent_losses(m, b, s_t, s_t1=None, local_detach=False, shuffle_do=False):
     """INTACT 意图头 G_η 的两路似然（local / goal 共享同一 actor，只换 m_t）。
 
     m_local = s_{t+1} − s_t   （s_{t+1} 走在线编码器，保留梯度：动作监督反向塑造编码器）
     m_goal  = sg(s_g) − s_t   （s_g 走 EMA 目标编码器并 detach：stop-gradient 锚）
     动作字母表是 33 个 do 符号 => 官方 masked Gaussian NLL 的离散类比 = CE。
+    shuffle_do=True：batch 内随机打乱 do 标签，验证 guarded 增益是否来自脚本专家监督。
     """
     if s_t1 is None:
         s_t1 = m.enc(b["o2"])
@@ -102,8 +103,9 @@ def intent_losses(m, b, s_t, s_t1=None, local_detach=False):
     # local_detach：local 分支只训意图头 G_η，不反写编码器的象几何（理论 §5.2 义不伤象）
     logits_loc = m.intent(s_t, (s_t1.detach() if local_detach else s_t1) - s_t, b["prev"])
     logits_goal = m.intent(s_t, s_g - s_t, b["prev"])
-    l_loc = F.cross_entropy(logits_loc, b["do"])
-    l_goal = F.cross_entropy(logits_goal, b["do"])
+    target_do = b["do"][torch.randperm(b["do"].shape[0], device=b["do"].device)] if shuffle_do else b["do"]
+    l_loc = F.cross_entropy(logits_loc, target_do)
+    l_goal = F.cross_entropy(logits_goal, target_do)
     return l_loc, l_goal, logits_loc, logits_goal
 
 
@@ -143,12 +145,19 @@ def roll_losses(m, data, rng, bs=64, K=4, C=4, w_feat=0.0, w_policy=0.0, stop_gr
 def stage1(m, data, rng, steps=400, bs=64, lr=1e-3, log=50, factor=0.0,
            intent_local=0.0, intent_goal=0.0, sadl=0.0,
            roll_w=0.0, roll_policy_w=0.0, roll_k=4, roll_chunk=4, roll_noreg=False,
-           roll_sg=False, local_detach=False):
+           roll_sg=False, local_detach=False, shuffle_intent_do=False,
+           no_priv_state=False, causal_self=False):
     has_intent = getattr(m, "intent", None) is not None
     has_roll = getattr(m, "roll", None) is not None
+    has_ens = getattr(m, "pred_ens", None) is not None
+    has_act_idm = getattr(m, "act_idm", None) is not None
     params = (list(m.enc.parameters()) + list(m.pred.parameters())
               + list(m.dec.parameters()) + list(m.readout.parameters())
               + list(m.factor.parameters()))
+    if has_ens:
+        params += list(m.pred_ens.parameters())
+    if has_act_idm:
+        params += list(m.act_idm.parameters())
     if has_intent:
         params += list(m.intent.parameters())
     if has_roll:
@@ -162,11 +171,39 @@ def stage1(m, data, rng, steps=400, bs=64, lr=1e-3, log=50, factor=0.0,
         # Roll-JEPA 的 --roll_noreg：预测目标改走在线编码器（不 detach、无 EMA），并关掉 VICReg
         s_t = m.enc(b["o2"]) if roll_noreg else m.enc_t(b["o2"])
         p = m.pred(s, b["a"])
-        l_pred = F.mse_loss(p, s_t.detach() if not roll_noreg else s_t)
-        l_rec = F.mse_loss(m.dec(s), b["o"])
-        l_rd = F.mse_loss(m.readout(s), b["s"])
+        s_tgt = s_t.detach() if not roll_noreg else s_t
+        l_pred = F.mse_loss(p, s_tgt)
+        if has_ens:
+            # 额外预测器采用 80% 随机 bootstrap 掩码独立训练，制造认知不确定性分歧
+            s_det = s.detach()
+            t_det = s_tgt.detach()
+            for p_net in m.pred_ens:
+                mask = (torch.rand(bs, device=DEV) < 0.8).float()
+                err = (p_net(s_det, b["a"]) - t_det).pow(2).mean(dim=1)
+                l_pred = l_pred + (err * mask).sum() / mask.sum().clamp_min(1.0)
+        if causal_self:
+            # 纯像素前景 + 帧间差分加权重建（零真值状态监督，防止高分辨率下被 95% 空白背景淹没）
+            w_pix = 1.0 + 10.0 * (b["o"] > 0.05).float() + 20.0 * (b["o2"] - b["o"]).abs()
+            l_rec = ((m.dec(s) - b["o"]).pow(2) * w_pix).mean()
+        else:
+            l_rec = F.mse_loss(m.dec(s), b["o"])
+        l_rd = torch.zeros((), device=DEV) if no_priv_state else F.mse_loss(m.readout(s), b["s"])
         l_v = vicreg(s)
-        loss = l_pred + 0.3 * l_rec + 1.0 * l_rd + (0.0 if roll_noreg else 0.5) * l_v
+        loss = l_pred + 0.3 * l_rec + (0.0 if no_priv_state else 1.0) * l_rd + (0.0 if roll_noreg else 0.5) * l_v
+        if causal_self:
+            # 1) 本体连续逆动力学：(s_t, s_{t+1}) -> a_t / U_MAX（只用智能体自己的动作，零特权状态）
+            if has_act_idm:
+                s2_on = m.enc(b["o2"])
+                l_aidm = F.mse_loss(m.act_idm(torch.cat([s, s2_on], -1)), b["a"] / DOM.U_MAX)
+            else:
+                l_aidm = torch.zeros((), device=DEV)
+            # 2) 反事实动作对比：pred(s, a) 必须显著比 pred(s, a_shuf) 更靠近 s_{t+1}，消除 pred(s,a)≈s 懒惰解
+            perm = torch.randperm(bs, device=DEV)
+            p_neg = m.pred(s.detach(), b["a"][perm])
+            d_pos = (p - s_tgt).pow(2).mean(dim=1)
+            d_neg = (p_neg - s_tgt).pow(2).mean(dim=1)
+            l_cf = F.relu(d_pos - d_neg + 0.08).mean()
+            loss = loss + 0.5 * l_aidm + 0.5 * l_cf
         if factor > 0:
             # F1：前半只编码 p_a、后半只编码 p_b。
             # own 探针保证"该读的读得出"，交叉项用标准化互协方差（线性 CCA 惩罚）压"不该读的"。
@@ -178,7 +215,8 @@ def stage1(m, data, rng, steps=400, bs=64, lr=1e-3, log=50, factor=0.0,
             loss = loss + factor * l_fact
         msg = ""
         if has_intent and (intent_local > 0 or intent_goal > 0):
-            l_il, l_ig, _, _ = intent_losses(m, b, s, local_detach=local_detach)
+            l_il, l_ig, _, _ = intent_losses(m, b, s, local_detach=local_detach,
+                                             shuffle_do=shuffle_intent_do)
             loss = loss + intent_local * l_il + intent_goal * l_ig
             msg += f" intent_loc={l_il.item():.3f} intent_goal={l_ig.item():.3f}"
         if sadl > 0:
@@ -244,11 +282,17 @@ def stage2(m, data, rng, steps=300, bs=64, lr=1e-3, log=50, contact=0.0):
     return np.array(hist)
 
 
-def stage3(m, data, rng, steps=300, bs=64, lr=1e-3, log=50, sparse=0.0, leak=0.0, subspace=0.0):
+def stage3(m, data, rng, steps=300, bs=64, lr=1e-3, log=50, sparse=0.0, leak=0.0, subspace=0.0,
+           no_priv_state=False, causal_self=False):
     """义层：把"任务代价"当目标来学度量（κ4 从指标变成训练目标）。"""
     for p in m.meaning.parameters():
         p.requires_grad_(True)
-    opt = torch.optim.Adam(m.meaning.parameters(), lr=lr)
+    params = list(m.meaning.parameters())
+    if no_priv_state:
+        for p in m.goal_proj.parameters():
+            p.requires_grad_(True)
+        params += list(m.goal_proj.parameters())
+    opt = torch.optim.Adam(params, lr=lr)
     hist = []
     for it in range(steps):
         b = data.batch(bs, rng)
@@ -258,10 +302,14 @@ def stage3(m, data, rng, steps=300, bs=64, lr=1e-3, log=50, sparse=0.0, leak=0.0
             p = m.pred(s, b["a"])
             z = m.fsq.quantize(s)
         m.meaning.update_stats(s)
-        gf = m.goal_feat(b["s"], b["goal"])
+        gf = m.goal_feat(b["s"], b["goal"], latent=s, goal_latent=s_g)
         alpha = m.meaning.alpha(s, gf)
         R = m.meaning.readout(s, alpha)
-        if subspace > 0:
+        if no_priv_state:
+            # 纯观测无特权状态：关掉对真值 b["s"] 的回归，改用义坐标对纯潜目标特征的自洽充分性
+            l_suff = F.mse_loss(m.meaning.suff(R), gf.detach())
+            l_adv = torch.zeros((), device=DEV)
+        elif subspace > 0:
             # 结构性去泄漏：充分性只要求读回"目标真正约束的量"（方块 p_b），
             # 推动者 p_a 走反探针——义坐标保留它的能力被梯度反转压制。
             l_suff = F.mse_loss(m.meaning.suff(R)[:, 2:4], b["s"][:, 2:4])
@@ -275,6 +323,18 @@ def stage3(m, data, rng, steps=300, bs=64, lr=1e-3, log=50, sparse=0.0, leak=0.0
         d_gn = d_g / (d_g.mean().detach() + 1e-6)
         d_tn = d_task / (d_task.mean().detach() + 1e-6)
         l_metric = (d_gn - d_tn).abs().mean()
+        if causal_self:
+            # 单步任务进展对齐（只用标量任务代价变化 Δd_task，不喂任何 4 维状态向量）：
+            # 让预测终点 p 的义尺度变化与真实一步任务进展同向且成比例，直接打通单步排序 ρ_wxy
+            d_g2 = m.meaning.dist(p, s_g, alpha)
+            d_task2 = torch.norm(b["s2"][:, 2:4] - b["goal"], dim=1)
+            dg_step = (d_g2 - d_g) / (d_g.mean().detach() + 1e-6)
+            dt_step = (d_task2 - d_task) / (d_task.mean().detach() + 1e-6)
+            l_step = (dg_step - dt_step).abs().mean()
+            # 方向一致性：在动作真正引起方块逼近/远离目标的样本上约束 sign(dg_step) == sign(dt_step)
+            moved = (dt_step.abs() > 0.01).float()
+            l_dir = (F.softplus(-torch.sign(dt_step) * dg_step * 8.0) * moved).sum() / moved.sum().clamp_min(1.0)
+            l_metric = l_metric + 2.0 * l_step + 0.5 * l_dir
         # 义尺度下的符象一致性
         l_com = (m.meaning.dist(p, m.lift(z), alpha)
                  - m.meaning.dist(s2, m.lift(m.fsq.quantize(s2)), alpha)) ** 2
@@ -304,10 +364,13 @@ def stage3(m, data, rng, steps=300, bs=64, lr=1e-3, log=50, sparse=0.0, leak=0.0
 def stage4(m, data, rng, steps=150, bs=64, lr=2e-4, log=50,
            intent_local=0.0, intent_goal=0.0, sadl=0.0,
            roll_w=0.0, roll_policy_w=0.0, roll_k=4, roll_chunk=4, roll_noreg=False,
-           roll_sg=False, local_detach=False):
+           roll_sg=False, local_detach=False, shuffle_intent_do=False,
+           no_priv_state=False, causal_self=False):
     """联合微调：度量回灌到物层预测损失。"""
     has_intent = getattr(m, "intent", None) is not None
     has_roll = getattr(m, "roll", None) is not None
+    has_ens = getattr(m, "pred_ens", None) is not None
+    has_act_idm = getattr(m, "act_idm", None) is not None
     for p in m.parameters():
         p.requires_grad_(True)
     opt = torch.optim.Adam(m.parameters(), lr=lr)
@@ -316,15 +379,36 @@ def stage4(m, data, rng, steps=150, bs=64, lr=2e-4, log=50,
         s, h_feat = m.enc.forward_with_feat(b["o"])
         m.meaning.update_stats(s)
         s_t = m.enc(b["o2"]) if roll_noreg else m.enc_t(b["o2"])
+        s_g = m.enc_t(b["og"]).detach()
         p = m.pred(s, b["a"])
-        gf = m.goal_feat(b["s"], b["goal"])
+        gf = m.goal_feat(b["s"], b["goal"], latent=s, goal_latent=s_g)
         alpha = m.meaning.alpha(s, gf)
-        l_pred = (m.meaning.dist(p, s_t if roll_noreg else s_t.detach(), alpha) ** 2).mean()
+        s_tgt = s_t if roll_noreg else s_t.detach()
+        l_pred = (m.meaning.dist(p, s_tgt, alpha) ** 2).mean()
+        if has_ens:
+            s_det = s.detach()
+            t_det = s_tgt.detach()
+            al_det = alpha.detach()
+            for p_net in m.pred_ens:
+                mask = (torch.rand(bs, device=DEV) < 0.8).float()
+                err = m.meaning.dist(p_net(s_det, b["a"]), t_det, al_det) ** 2
+                l_pred = l_pred + (err * mask).sum() / mask.sum().clamp_min(1.0)
         l_v = vicreg(s)
-        l_rd = F.mse_loss(m.readout(s), b["s"])
-        loss = l_pred + (0.0 if roll_noreg else 0.5) * l_v + 0.3 * l_rd
+        l_rd = torch.zeros((), device=DEV) if no_priv_state else F.mse_loss(m.readout(s), b["s"])
+        loss = l_pred + (0.0 if roll_noreg else 0.5) * l_v + (0.0 if no_priv_state else 0.3) * l_rd
+        if causal_self:
+            w_pix = 1.0 + 10.0 * (b["o"] > 0.05).float() + 20.0 * (b["o2"] - b["o"]).abs()
+            l_rec = ((m.dec(s) - b["o"]).pow(2) * w_pix).mean()
+            l_aidm = F.mse_loss(m.act_idm(torch.cat([s, m.enc(b["o2"])], -1)), b["a"] / DOM.U_MAX) if has_act_idm else torch.zeros((), device=DEV)
+            perm = torch.randperm(bs, device=DEV)
+            p_neg = m.pred(s.detach(), b["a"][perm])
+            d_pos = (p - s_tgt).pow(2).mean(dim=1)
+            d_neg = (p_neg - s_tgt).pow(2).mean(dim=1)
+            l_cf = F.relu(d_pos - d_neg + 0.08).mean()
+            loss = loss + 0.2 * l_rec + 0.2 * l_aidm + 0.3 * l_cf
         if has_intent and (intent_local > 0 or intent_goal > 0):
-            l_il, l_ig, _, _ = intent_losses(m, b, s, local_detach=local_detach)
+            l_il, l_ig, _, _ = intent_losses(m, b, s, local_detach=local_detach,
+                                             shuffle_do=shuffle_intent_do)
             loss = loss + intent_local * l_il + intent_goal * l_ig
         if sadl > 0:
             sb = sadl_bridge(h_feat, s, demand_fn=vicreg)
@@ -359,7 +443,8 @@ def evaluate(m, data, rng, n=512):
     zp = m.fsq.quantize(p)
     s_rec = m.lift(z)
     o_rec = m.dec(s_rec)
-    gf = m.goal_feat(b["s"], b["goal"])
+    s_g = m.enc_t(b["og"])
+    gf = m.goal_feat(b["s"], b["goal"], latent=s, goal_latent=s_g)
     alpha = m.meaning.alpha(s, gf)
 
     den = torch.norm(b["o"].flatten(1), dim=1) + 1e-8
@@ -371,7 +456,6 @@ def evaluate(m, data, rng, n=512):
     k2 = (torch.norm(R - R2, dim=1) / (torch.norm(R, dim=1) + 1e-8)).mean().item()
     k3 = (torch.norm(m.sigma(z, do_onehot(b["do"])) - zp, dim=1)
           / (torch.norm(z, dim=1) + 1e-8)).mean().item()
-    s_g = m.enc_t(b["og"])
     d_pred = m.meaning.dist(p, s_g, alpha)
     d_true = m.meaning.dist(s2, s_g, alpha)
     k4 = ((d_pred - d_true).abs() / (d_true.abs() + 1e-6)).mean().item()
@@ -381,12 +465,38 @@ def evaluate(m, data, rng, n=512):
     z_norm = float(s.norm(dim=1).mean())
     z_std = float(s.std(dim=0).mean())
     z_mean_norm = float(s.mean(0).norm())
+    # 象层 FSQ 码本使用率 / 困惑度 / 活跃维度 / 同码等价类内任务代价方差
+    z_np = np.round(z.cpu().numpy(), 4)
+    uniq_codes, inv_idx, counts = np.unique(z_np, axis=0, return_inverse=True, return_counts=True)
+    probs = counts / counts.sum()
+    fsq_unique_codes = int(len(uniq_codes))
+    fsq_usage_ratio = float(fsq_unique_codes / max(len(z_np), 1))
+    fsq_perplexity = float(np.exp(-(probs * np.log(probs + 1e-12)).sum()))
+    fsq_active_dims = int(sum(len(np.unique(z_np[:, j])) > 1 for j in range(z_np.shape[1])))
+    d_task_np = torch.norm(b["s"][:, 2:4] - b["goal"], dim=1).cpu().numpy()
+    eq_stds = [float(d_task_np[inv_idx == ci].std()) for ci, cnt in enumerate(counts) if cnt >= 2]
+    fsq_equiv_cost_std = float(np.mean(eq_stds)) if eq_stds else 0.0
+    fsq_equiv_cost_ratio = float(fsq_equiv_cost_std / (float(d_task_np.std()) + 1e-8))
+    # 义泄漏率 κ_leak（闭式线性岭回归探针 s -> [p_a, p_b]，兼容普通与 --no_priv_state 模型）
+    S_cpu = s.detach().cpu().double()
+    S_c = S_cpu - S_cpu.mean(0, keepdim=True)
+    Y_cpu = b["s"].detach().cpu().double()
+    Y_c = Y_cpu - Y_cpu.mean(0, keepdim=True)
+    reg = 1e-2 * torch.eye(S_c.shape[1], dtype=torch.float64)
+    J_probe = torch.linalg.solve(S_c.T @ S_c + reg, S_c.T @ Y_c).T   # (4, D)
+    W_cpu = m.meaning.atoms().detach().cpu().double()                # (D, K)
+    sens = (J_probe @ W_cpu).pow(2).T                                # (K, 4)
+    share_a = ((sens[:, 0] + sens[:, 1]) / (sens.sum(1) + 1e-9)).numpy()
+    kappa_leak = float((alpha.detach().cpu().numpy() * share_a[None, :]).sum(axis=1).mean())
 
     kk = [min(max(x, 0.0), 1.0) for x in (k1, k2, k3, k4)]
     K = float(np.exp(-(0.2 * kk[0] + 0.2 * kk[1] + 0.3 * kk[2] + 0.3 * kk[3])))
     out = dict(kappa1=k1, kappa1_raw=k1_raw, kappa2=k2, kappa3=k3, kappa4=k4,
-               spearman=rho, K=K, spec_entropy=ent,
-               z_norm=z_norm, z_std=z_std, z_mean_norm=z_mean_norm)
+               kappa_leak=kappa_leak, spearman=rho, K=K, spec_entropy=ent,
+               z_norm=z_norm, z_std=z_std, z_mean_norm=z_mean_norm,
+               fsq_unique_codes=fsq_unique_codes, fsq_usage_ratio=fsq_usage_ratio,
+               fsq_perplexity=fsq_perplexity, fsq_active_dims=fsq_active_dims,
+               fsq_equiv_cost_std=fsq_equiv_cost_std, fsq_equiv_cost_ratio=fsq_equiv_cost_ratio)
 
     # ---- INTACT 意图头指标（如果模型带 G_η）----
     if getattr(m, "intent", None) is not None:
@@ -519,7 +629,7 @@ def plan_episode(m, init_state, goal, mode="wxy", th=0.0):
         s = m.enc(DOM.obs_of(st, th).to(DEV))
         s_g = m.enc_t(DOM.obs_of(np.concatenate([st[0:2], goal]), th, goal).to(DEV))
         gf = m.goal_feat(T(st, dtype=torch.float32).view(1, 4),
-                         goal32.view(1, 2))
+                         goal32.view(1, 2), latent=s, goal_latent=s_g)
         alpha = m.meaning.alpha(s, gf)
         if mode in ("roll_policy", "roll_policy_exec"):
             # Roll-JEPA 解耦部署：预测器整体移除，动作头只看 (s_t, goal_feat) -> 动作块。
@@ -582,6 +692,32 @@ def plan_episode(m, init_state, goal, mode="wxy", th=0.0):
                 sym = int(top[int(c.argmin())])
             u = T(DOM.do_to_action(sym), dtype=torch.float32)
             prev = torch.full((1,), sym, dtype=torch.long, device=DEV)
+        elif mode in ("guarded_sigma", "guarded_sigma2", "guarded_hybrid"):
+            # 象层 Σ 入回路：用 FSQ + Σ 推演在 33 个 do 上筛选 top-k 候选，再用物层 pred + d_g 复核
+            # 与 guarded(k=8) 同预算对照，验证“象层是否能替代脚本专家意图头提供候选池”。
+            z0 = m.fsq.quantize(s)
+            z_all = z0.expand(N_DO, -1)
+            oh = do_onehot(torch.arange(N_DO, device=DEV))
+            z1 = m.sigma(z_all, oh)
+            if mode == "guarded_sigma2":
+                z1 = m.sigma(z1, oh)
+            s_lift = m.lift(z1)
+            c_sig = m.meaning.dist(s_lift, s_g.expand(N_DO, -1), alpha.expand(N_DO, -1))
+            if mode == "guarded_hybrid" and getattr(m, "intent", None) is not None:
+                logits = m.intent(s, s_g - s, prev)
+                cand_sig = c_sig.argsort()[:4].tolist()
+                cand_int = logits[0].topk(4).indices.tolist()
+                cand = list(dict.fromkeys(cand_sig + cand_int))
+                top = torch.as_tensor(cand, dtype=torch.long, device=DEV)
+            else:
+                top = c_sig.argsort()[:8]
+            k_eff = len(top)
+            A = T(np.stack([DOM.do_to_action(int(i)) for i in top]), dtype=torch.float32)
+            p = m.pred(s.expand(k_eff, -1), A)
+            c = m.meaning.dist(p, s_g.expand(k_eff, -1), alpha.expand(k_eff, -1))
+            sym = int(top[int(c.argmin())])
+            u = T(DOM.do_to_action(sym), dtype=torch.float32)
+            prev = torch.full((1,), sym, dtype=torch.long, device=DEV)
         elif mode in ("wxy", "symbolic"):
             sym, _ = symbolic_search(m, s, s_g, alpha)
             act = T(DOM.do_to_action(sym), dtype=torch.float32)
@@ -628,7 +764,8 @@ def ranking_eval(m, data, rng, n_states=150, n_act=64, modes=("wxy", "euclid", "
         s = m.enc(DOM.obs_of(st, th).to(DEV))
         s_g = m.enc_t(DOM.obs_of(np.concatenate([st[0:2], goal]), th, goal).to(DEV))
         al = m.meaning.alpha(s, m.goal_feat(T(st, dtype=torch.float32).view(1, 4),
-                                           T(goal, dtype=torch.float32).view(1, 2)))
+                                           T(goal, dtype=torch.float32).view(1, 2),
+                                           latent=s, goal_latent=s_g))
         A = T(rng.uniform(-DOM.U_MAX, DOM.U_MAX, (n_act, 2)), dtype=torch.float32)
         p = m.pred(s.expand(n_act, -1), A)
         true_d = np.array([np.linalg.norm(DOM.step_state(st, a.cpu().numpy().astype(np.float64))[2:4] - goal)
@@ -671,7 +808,8 @@ def plan_greedy(m, init_state, goal, cost="wxy", th=0.0):
     for k in range(1, 41):
         s = m.enc(DOM.obs_of(st, th).to(DEV))
         s_g = m.enc_t(DOM.obs_of(np.concatenate([st[0:2], goal]), th, goal).to(DEV))
-        gf = m.goal_feat(T(st, dtype=torch.float32).view(1, 4), goal32.view(1, 2))
+        gf = m.goal_feat(T(st, dtype=torch.float32).view(1, 4), goal32.view(1, 2),
+                         latent=s, goal_latent=s_g)
         alpha = m.meaning.alpha(s, gf)
         p = m.pred(s.expand(N_DO, -1), A33)
         if cost == "wxy":
@@ -705,6 +843,183 @@ def plan_eval(m, n_ep=60, seed=123, modes=("wxy", "symbolic", "euclid_h3", "eucl
             succ += int(ok); steps.append(k)
         out[mode] = dict(success=succ / n_ep, mean_steps=float(np.mean(steps)))
         print(f"  规划[{mode}] 成功率={out[mode]['success']:.2f} 平均步数={out[mode]['mean_steps']:.1f}")
+    return out
+
+
+def _auroc(y_true, y_score):
+    """纯 NumPy AUROC（y_true ∈ {0,1}，越高代表正类风险越高）。"""
+    y = np.asarray(y_true, dtype=np.int64)
+    s = np.asarray(y_score, dtype=np.float64)
+    pos = s[y == 1]
+    neg = s[y == 0]
+    if len(pos) == 0 or len(neg) == 0:
+        return 0.5
+    diff = pos[:, None] - neg[None, :]
+    return float((diff > 0).mean() + 0.5 * (diff == 0).mean())
+
+
+@torch.no_grad()
+def _corrupt_obs(o, rng, noise_std=0.25, occlude=True):
+    """物的抵抗：给观测加高斯噪声与局部方块遮挡。"""
+    x = o.clone()
+    if noise_std > 0:
+        x = x + torch.as_tensor(rng.normal(0.0, noise_std, size=tuple(x.shape)),
+                                dtype=x.dtype, device=x.device)
+    if occlude:
+        H, W = x.shape[-2], x.shape[-1]
+        bh, bw = max(H // 4, 4), max(W // 4, 4)
+        y0 = int(rng.integers(0, max(H - bh, 1)))
+        x0 = int(rng.integers(0, max(W - bw, 1)))
+        x[..., y0:y0 + bh, x0:x0 + bw] = 0.0
+    return x.clamp(0.0, 1.0)
+
+
+@torch.no_grad()
+def failure_eval(m, n_ep=60, seed=456, mode="guarded_sigma",
+                 obs_noise=0.25, act_noise=0.025):
+    """义可失败 & 物的抵抗评测：
+    1) clean       : 正常可达目标，计算失败预测 AUROC 与 Risk-Coverage（选择性成功率曲线）；
+    2) obs_noise   : 观测噪声 + 25% 遮挡（物层抵抗）；
+    3) act_noise   : 执行期动作扰动（动力学抵抗）；
+    4) infeasible  : 不可行/物理越界目标（目标锁死墙角/异常目标图），测不可行检出 AUROC 与自动拒答率。
+    """
+    m.eval()
+    rng = np.random.default_rng(seed)
+    starts = [DOM.random_start(rng) for _ in range(n_ep)]
+    A33 = T(np.stack([DOM.do_to_action(i) for i in range(N_DO)]), dtype=torch.float32)
+    DO33 = torch.arange(N_DO, device=DEV)
+
+    def run_scenario(kind):
+        succs, u_mat, u_frm, u_ens, u_tot = [], [], [], [], []
+        for idx, (st0, gl0, th) in enumerate(starts):
+            st = st0.copy()
+            gl = gl0.copy()
+            if kind == "infeasible":
+                # 不可行目标：目标置于物理越界角外或方块与目标严重异常（物理 40 步不可达）
+                gl = np.array([0.99, 0.99], dtype=np.float64)
+            goal32 = T(gl, dtype=torch.float32)
+            prev = torch.full((1,), N_DO, dtype=torch.long, device=DEV)
+            ep_m, ep_f, ep_e, ep_t = [], [], [], []
+            ok = False
+            for step in range(40):
+                o = DOM.obs_of(st, th).to(DEV)
+                og = DOM.obs_of(np.concatenate([st[0:2], gl]), th, gl).to(DEV)
+                if kind == "obs_noise":
+                    o = _corrupt_obs(o, rng, noise_std=obs_noise, occlude=True)
+                elif kind == "infeasible":
+                    # 目标图加入明显物理矛盾（反相/空目标干扰）检验三源是否能识别异常
+                    og = _corrupt_obs(1.0 - og, rng, noise_std=0.20, occlude=False)
+                s = m.enc(o)
+                s_g = m.enc_t(og)
+                gf = m.goal_feat(T(st, dtype=torch.float32).view(1, 4),
+                                 goal32.view(1, 2), latent=s, goal_latent=s_g)
+                alpha = m.meaning.alpha(s, gf)
+                # 候选动作生成（按 mode 选择）
+                if mode == "guarded" and getattr(m, "intent", None) is not None:
+                    logits = m.intent(s, s_g - s, prev)
+                    top = logits[0].topk(8).indices
+                elif mode == "guarded_hybrid" and getattr(m, "intent", None) is not None:
+                    z0 = m.fsq.quantize(s).expand(N_DO, -1)
+                    s_lift = m.lift(m.sigma(z0, do_onehot(DO33)))
+                    c_sig = m.meaning.dist(s_lift, s_g.expand(N_DO, -1), alpha.expand(N_DO, -1))
+                    logits = m.intent(s, s_g - s, prev)
+                    cand = list(dict.fromkeys(c_sig.argsort()[:4].tolist() + logits[0].topk(4).indices.tolist()))
+                    top = torch.as_tensor(cand, dtype=torch.long, device=DEV)
+                else:
+                    # guarded_sigma（纯象层 Σ top-8，不依赖意图头）
+                    z0 = m.fsq.quantize(s).expand(N_DO, -1)
+                    s_lift = m.lift(m.sigma(z0, do_onehot(DO33)))
+                    c_sig = m.meaning.dist(s_lift, s_g.expand(N_DO, -1), alpha.expand(N_DO, -1))
+                    top = c_sig.argsort()[:8]
+                A_cand = A33[top]
+                unc = m.assess_uncertainty(o, s, s_g, alpha, A_cand, do_idx=top, og=og)
+                ep_m.append(unc["u_matter"] + unc["u_goal_matter"]); ep_f.append(unc["u_form"])
+                ep_e.append(unc["u_ens"]); ep_t.append(unc["u_total"])
+                p = m.pred(s.expand(len(top), -1), A_cand)
+                c = m.meaning.dist(p, s_g.expand(len(top), -1), alpha.expand(len(top), -1))
+                sym = int(top[int(c.argmin())])
+                prev = torch.full((1,), sym, dtype=torch.long, device=DEV)
+                au = np.asarray(DOM.do_to_action(sym), dtype=np.float64)
+                if kind == "act_noise":
+                    au = np.clip(au + rng.normal(0.0, act_noise, size=2), -DOM.U_MAX, DOM.U_MAX)
+                st = DOM.step_state(st, au)
+                if kind != "infeasible" and np.linalg.norm(st[2:4] - gl) < DOM.GOAL_TOL:
+                    ok = True
+                    break
+            succs.append(int(ok))
+            # 用前 5 步平均不确定性作为早期可弃权决策信号（不需要等失败后再事后诸葛亮）
+            h_early = min(5, len(ep_t))
+            u_mat.append(float(np.mean(ep_m[:h_early])))
+            u_frm.append(float(np.mean(ep_f[:h_early])))
+            u_ens.append(float(np.mean(ep_e[:h_early])))
+            u_tot.append(float(np.mean(ep_t[:h_early])))
+        return dict(
+            success=float(np.mean(succs)),
+            succ_list=succs,
+            u_matter=float(np.mean(u_mat)),
+            u_form=float(np.mean(u_frm)),
+            u_ens=float(np.mean(u_ens)),
+            u_total=float(np.mean(u_tot)),
+            raw=dict(u_matter=u_mat, u_form=u_frm, u_ens=u_ens, u_total=u_tot),
+        )
+
+    clean = run_scenario("clean")
+    obs_n = run_scenario("obs_noise")
+    act_n = run_scenario("act_noise")
+    infeas = run_scenario("infeasible")
+
+    # 1) 正常局失败预测 AUROC 与 Risk-Coverage（按 u_total 从低到高保留 coverage 比例）
+    y_fail = [1 - s for s in clean["succ_list"]]
+    rc = {}
+    order = np.argsort(clean["raw"]["u_total"])
+    for cov in (1.0, 0.85, 0.70, 0.50):
+        k_keep = max(1, int(round(cov * n_ep)))
+        rc[f"cov_{int(cov*100)}"] = float(np.mean([clean["succ_list"][i] for i in order[:k_keep]]))
+
+    # 2) 以正常局 90% 分位作为自动弃权阈值 tau_90（即正常局 10% 误拒），检验 OOD/不可行目标拒答率
+    tau_90 = float(np.quantile(clean["raw"]["u_total"], 0.90))
+    tau_m90 = float(np.quantile(clean["raw"]["u_matter"], 0.90))
+    tau_f90 = float(np.quantile(clean["raw"]["u_form"], 0.90))
+    tau_e90 = float(np.quantile(clean["raw"]["u_ens"], 0.90))
+
+    def ood_stats(sc):
+        y_ood = [0] * n_ep + [1] * n_ep
+        return dict(
+            success=sc["success"],
+            u_matter=sc["u_matter"], u_form=sc["u_form"], u_ens=sc["u_ens"], u_total=sc["u_total"],
+            abstain_rate_90=float(np.mean(np.asarray(sc["raw"]["u_total"]) > tau_90)),
+            abstain_by_source=dict(
+                matter=float(np.mean(np.asarray(sc["raw"]["u_matter"]) > tau_m90)),
+                form=float(np.mean(np.asarray(sc["raw"]["u_form"]) > tau_f90)),
+                meaning_ens=float(np.mean(np.asarray(sc["raw"]["u_ens"]) > tau_e90)),
+            ),
+            auroc_total=_auroc(y_ood, clean["raw"]["u_total"] + sc["raw"]["u_total"]),
+            auroc_matter=_auroc(y_ood, clean["raw"]["u_matter"] + sc["raw"]["u_matter"]),
+            auroc_form=_auroc(y_ood, clean["raw"]["u_form"] + sc["raw"]["u_form"]),
+            auroc_ens=_auroc(y_ood, clean["raw"]["u_ens"] + sc["raw"]["u_ens"]),
+        )
+
+    out = dict(
+        mode=mode,
+        tau_90=tau_90,
+        clean=dict(
+            success=clean["success"],
+            u_matter=clean["u_matter"], u_form=clean["u_form"],
+            u_ens=clean["u_ens"], u_total=clean["u_total"],
+            fail_auroc_total=_auroc(y_fail, clean["raw"]["u_total"]),
+            fail_auroc_ens=_auroc(y_fail, clean["raw"]["u_ens"]),
+            fail_auroc_form=_auroc(y_fail, clean["raw"]["u_form"]),
+            risk_coverage=rc,
+        ),
+        obs_noise=ood_stats(obs_n),
+        act_noise=ood_stats(act_n),
+        infeasible=ood_stats(infeas),
+    )
+    print(f"  [failure/{mode}] clean={clean['success']:.2f} (RC85={rc['cov_85']:.2f}, RC70={rc['cov_70']:.2f}, "
+          f"fail_AUC={out['clean']['fail_auroc_total']:.2f}) | "
+          f"obs_noise={obs_n['success']:.2f} (abstain={out['obs_noise']['abstain_rate_90']:.2f}, AUC={out['obs_noise']['auroc_total']:.2f}) | "
+          f"act_noise={act_n['success']:.2f} | "
+          f"infeasible_abstain={out['infeasible']['abstain_rate_90']:.2f} (AUC={out['infeasible']['auroc_total']:.2f})")
     return out
 
 
@@ -748,6 +1063,20 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", type=str, default="results/run.json")
     ap.add_argument("--ablate-only", action="store_true")
+    ap.add_argument("--ckpt", default="",
+                    help="--ablate-only 加载的 checkpoint 路径（默认依次尝试 results/model.pt, results/model_main.pt）")
+    ap.add_argument("--shuffle_intent_do", action="store_true",
+                    help="消融：训练意图头时 batch 内随机打乱 do 标签，验证 guarded 增益是否来自脚本专家监督")
+    ap.add_argument("--no_priv_goal", action="store_true",
+                    help="消融：goal_feat 不使用真值 state[:,2:4]，改由 readout(s)[:,2:4] 估计")
+    ap.add_argument("--no_priv_state", action="store_true",
+                    help="纯观测无特权模式：训练与部署全程移除真值 state 监督（关 readout/suff 真值回归，goal_feat 走纯潜 goal_proj）")
+    ap.add_argument("--ens", type=int, default=1,
+                    help="预测器集成数量（>1 启用多预测器分歧以实现“义可失败”）")
+    ap.add_argument("--eval_failure", action="store_true",
+                    help="启用物的抵抗（噪声/遮挡/动作扰动）与义可失败（Risk-Coverage/不可行目标拒答）评测")
+    ap.add_argument("--causal_self", action="store_true",
+                    help="纯自监督因果显著性（零真值状态监督）：前景/帧差加权重建 + 本体连续 IDM + 反事实动作对比 + S3 单步进展对齐")
     args = ap.parse_args()
 
     os.makedirs("results", exist_ok=True)
@@ -773,10 +1102,17 @@ def main():
     m = WXYJEPA(clip_metric=bool(args.clip), cin=DOM.cin, obs=DOM.obs,
                 with_intent=bool(args.intent_local > 0 or args.intent_goal > 0),
                 with_roll=with_roll, roll_k=args.roll_k, roll_chunk=args.roll_chunk,
-                metric=args.metric)
+                metric=args.metric, n_ens=args.ens, with_causal_self=bool(args.causal_self))
     m.use_contact_cost = bool(args.contact > 0)
+    m.no_priv_goal = bool(args.no_priv_goal)
+    m.no_priv_state = bool(args.no_priv_state)
     if args.ablate_only:
-        m.load_state_dict(torch.load("results/model.pt", map_location="cpu"), strict=False)
+        cands = [args.ckpt] if args.ckpt else ["results/model.pt", "results/model_main.pt"]
+        ckpt_path = next((p for p in cands if p and os.path.exists(p)), None)
+        if ckpt_path is None:
+            raise FileNotFoundError(f"--ablate-only 未找到 checkpoint，请通过 --ckpt 指定（已尝试 {cands}）")
+        m.load_state_dict(torch.load(ckpt_path, map_location="cpu", weights_only=False), strict=False)
+        print(f"[ablate-only] loaded {ckpt_path}")
     m = m.to(DEV)
 
     print("[S1] 物层自监督")
@@ -784,28 +1120,37 @@ def main():
                 intent_local=args.intent_local, intent_goal=args.intent_goal, sadl=args.sadl,
                 roll_w=args.roll_w, roll_policy_w=args.roll_policy_w,
                 roll_k=args.roll_k, roll_chunk=args.roll_chunk, roll_noreg=args.roll_noreg,
-                roll_sg=args.roll_sg, local_detach=args.intent_local_detach)
+                roll_sg=args.roll_sg, local_detach=args.intent_local_detach,
+                shuffle_intent_do=args.shuffle_intent_do,
+                no_priv_state=args.no_priv_state, causal_self=args.causal_self)
     print("[S2] 象层接地")
     h2 = stage2(m, data, rng, steps=args.s2, contact=args.contact)
     print("[S3] 义层对齐")
     h3 = stage3(m, data, rng, steps=args.s3, sparse=args.sparse, leak=args.leak,
-                subspace=args.subspace)
+                subspace=args.subspace, no_priv_state=args.no_priv_state,
+                causal_self=args.causal_self)
     if args.s4 > 0:
         print("[S4] 联合微调（度量回灌）")
         stage4(m, data, rng, steps=args.s4,
                intent_local=args.intent_local, intent_goal=args.intent_goal, sadl=args.sadl,
                roll_w=args.roll_w, roll_policy_w=args.roll_policy_w,
                roll_k=args.roll_k, roll_chunk=args.roll_chunk, roll_noreg=args.roll_noreg,
-               roll_sg=args.roll_sg, local_detach=args.intent_local_detach)
+               roll_sg=args.roll_sg, local_detach=args.intent_local_detach,
+               shuffle_intent_do=args.shuffle_intent_do,
+               no_priv_state=args.no_priv_state, causal_self=args.causal_self)
 
     res = dict(args=vars(args))
     res["kappa"] = evaluate(m, data, rng)
     print("[metrics]", json.dumps({k: (round(v, 4) if isinstance(v, float) else v)
                                    for k, v in res["kappa"].items()}))
+    # 逐帧规划/排序为 batch=1 串行步进：若训练在 MPS 上，切回 CPU 可避免 GPU 同步瓶颈
+    if DEV.type == "mps":
+        DEV = torch.device("cpu")
+        m = m.to(DEV)
     res["ranking"] = ranking_eval(m, data, rng, modes=("wxy", "euclid", "euclid_white", "oracle"))
-    modes = ("wxy", "symbolic", "euclid_h3", "euclid_h8", "oracle")
+    modes = ("wxy", "symbolic", "guarded_sigma", "euclid_h3", "euclid_h8", "oracle")
     if getattr(m, "intent", None) is not None:
-        modes = modes + ("direct", "guarded")
+        modes = modes + ("direct", "guarded", "guarded_hybrid")
     if with_roll:
         modes = modes + ("roll_wxy_h4", "roll_wxy_h8", "roll_euclid_h4", "roll_euclid_h8",
                          "roll_policy", "roll_policy_exec")
@@ -813,6 +1158,11 @@ def main():
             modes = modes + ("guarded_roll",)
     res["plan"] = plan_eval(m, modes=modes)
     res["greedy"] = plan_eval(m, n_ep=60, modes=("greedy_wxy", "greedy_euclid", "greedy_oracle"))
+    if args.eval_failure or args.ens > 1:
+        f_modes = ["guarded_sigma"]
+        if getattr(m, "intent", None) is not None:
+            f_modes.append("guarded")
+        res["failure"] = {fm: failure_eval(m, n_ep=60, mode=fm) for fm in f_modes}
     res["curve"] = dict(s1=h1.tolist(), s2=h2.tolist(), s3=h3.tolist())
     res["elapsed_s"] = time.time() - t0
 
