@@ -1,0 +1,382 @@
+"""WXY-JEPA 三层模块：物（L0）/ 象（L1）/ 义（L2）。"""
+import math
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from . import env
+
+D = 64          # 物层潜维
+ZD = 16         # 象层离散码维（必须够宽：8 维时 lift 的误差盖过单步位移）
+LEVELS = 16     # FSQ 每维级数 -> 码本 16^16
+N_ATOM = 8      # 义原子数
+N_DO = env.N_DO          # 33：16 方向 × 2 幅度 + 驻留
+
+
+def _cbr(cin, cout, k, s):
+    return nn.Sequential(nn.Conv2d(cin, cout, k, s, (k - 1) // 2), nn.GroupNorm(4, cout), nn.SiLU())
+
+
+class Encoder(nn.Module):
+    def __init__(self, d=D, cin=2, obs=32):
+        super().__init__()
+        blocks = [_cbr(cin, 16, 4, 2), _cbr(16, 32, 4, 2), _cbr(32, 64, 4, 2)]  # /8
+        feat = 64 * (obs // 8) * (obs // 8)
+        if obs >= 64:                      # 视觉域：再降一次到 /16，控制全连接宽度
+            blocks.append(_cbr(64, 64, 4, 2))
+            feat = 64 * (obs // 16) * (obs // 16)
+        self.net = nn.Sequential(*blocks, nn.Flatten(), nn.Linear(feat, 128), nn.SiLU(), nn.Linear(128, d))
+
+    def forward_with_feat(self, o):
+        """返回 (s, h)：h 是最后投影 Linear 之前的 128 维隐特征（SADL 的 H），s 是物层潜状态（Z）。"""
+        h = self.net[:-1](o)
+        return self.net[-1](h), h
+
+    def forward(self, o):
+        return self.forward_with_feat(o)[0]
+
+
+class Decoder(nn.Module):
+    def __init__(self, d=D, cout=2, obs=32):
+        super().__init__()
+        k = obs // 16 if obs >= 64 else obs // 8
+        self.fc = nn.Linear(d, 64 * k * k)
+        layers = []
+        if obs >= 64:
+            layers += [nn.ConvTranspose2d(64, 64, 4, 2, 1), nn.GroupNorm(4, 64), nn.SiLU()]
+            layers += [nn.ConvTranspose2d(64, 32, 4, 2, 1), nn.GroupNorm(4, 32), nn.SiLU()]
+        else:
+            layers += [nn.ConvTranspose2d(64, 32, 4, 2, 1), nn.GroupNorm(4, 32), nn.SiLU()]
+        layers += [nn.ConvTranspose2d(32, 16, 4, 2, 1), nn.GroupNorm(4, 16), nn.SiLU(),
+                   nn.ConvTranspose2d(16, cout, 4, 2, 1)]
+        self.k = k
+        self.net = nn.Sequential(*layers)
+
+    def forward(self, s):
+        h = self.fc(s).view(-1, 64, self.k, self.k)
+        return torch.sigmoid(self.net(h))
+
+
+class Predictor(nn.Module):
+    """残差式动力学：s' = s + 0.5·g(s, 20a)。
+
+    恒等映射是默认解（低速转移本就接近驻留），网络只需建模"改变量"，
+    这样动作通道的信噪比高得多，规划时 CEM 才有可用的梯度。
+    """
+
+    def __init__(self, d=D):
+        super().__init__()
+        self.net = nn.Sequential(nn.Linear(d + 2, 192), nn.SiLU(),
+                                 nn.Linear(192, 192), nn.SiLU(), nn.Linear(192, d))
+
+    def forward(self, s, a):
+        return s + 0.5 * self.net(torch.cat([s, a * 20.0], -1))
+
+
+class FSQ(nn.Module):
+    """Finite Scalar Quantization（无码本，STE 直通）。"""
+
+    def __init__(self, d=D, zd=ZD, levels=LEVELS):
+        super().__init__()
+        self.proj = nn.Linear(d, zd)
+        self.levels = levels
+        self.half = levels // 2
+
+    def forward(self, s):
+        v = torch.tanh(self.proj(s)) * self.half            # in (-half, half)
+        q = torch.round(v)
+        z = q / self.half                                    # in [-1,1]
+        z_st = v + (z - v).detach()                          # STE
+        return z_st, z
+
+    def quantize(self, s):
+        with torch.no_grad():
+            v = torch.tanh(self.proj(s)) * self.half
+            return torch.round(v) / self.half
+
+
+class SymbolicDynamics(nn.Module):
+    """象层转移 Σ：z_{t+1} = Σ(z_t, do)，并支持结构干预 do(z_i=ξ)。
+
+    do 是 33 维符号的 one-hot。动作语义压在象层：物层只吃连续向量，
+    象层负责"这个动作在全字母表里是哪一个"，可 do、可搜索、可干预。
+    """
+
+    def __init__(self, zd=ZD):
+        super().__init__()
+        self.net = nn.Sequential(nn.Linear(zd + N_DO, 192), nn.SiLU(),
+                                 nn.Linear(192, 192), nn.SiLU(), nn.Linear(192, zd))
+
+    def forward(self, z, do_onehot):
+        return self.net(torch.cat([z, do_onehot], -1))
+
+    @torch.no_grad()
+    def intervene(self, z, do_onehot, node_idx, value):
+        """do(z_node = value)：把某个符号节点的值钉住后再推演。"""
+        z2 = z.clone()
+        z2[..., node_idx] = value
+        out = self.forward(z2, do_onehot)
+        out[..., node_idx] = value
+        return out
+
+
+class Lift(nn.Module):
+    """象 -> 物 的提升（把离散码解码成潜状态，供度量使用）。"""
+
+    def __init__(self, zd=ZD, d=D):
+        super().__init__()
+        self.net = nn.Sequential(nn.Linear(zd, 128), nn.SiLU(), nn.Linear(128, d))
+
+    def forward(self, z):
+        return self.net(z)
+
+
+class IDM(nn.Module):
+    def __init__(self, zd=ZD):
+        super().__init__()
+        self.net = nn.Sequential(nn.Linear(2 * zd, 128), nn.SiLU(), nn.Linear(128, N_DO))
+
+    def forward(self, z, z2):
+        return self.net(torch.cat([z, z2], -1))
+
+
+class EdgeHead(nn.Module):
+    """关系头：toy 域里 2 物体图退化为"接触边"存在性预测。"""
+
+    def __init__(self, zd=ZD):
+        super().__init__()
+        self.net = nn.Sequential(nn.Linear(zd, 64), nn.SiLU(), nn.Linear(64, 1))
+
+    def forward(self, z):
+        return self.net(z).squeeze(-1)
+
+
+# ------------------------------------------------------------------ 义层
+class _RevGrad(torch.autograd.Function):
+    """梯度反转层：正向恒等，反向取负。用于"该丢的信息就丢掉"。"""
+
+    @staticmethod
+    def forward(ctx, x, lam):
+        ctx.lam = lam
+        return x.view_as(x)
+
+    @staticmethod
+    def backward(ctx, g):
+        return -ctx.lam * g, None
+
+
+def revgrad(x, lam=1.0):
+    return _RevGrad.apply(x, lam)
+
+
+class MeaningSpace(nn.Module):
+    """义层：等价关系（由 α 张成的子空间）+ 拉回度量 M(g)。
+
+    R_g(s) = α ⊙ (W^T s)，W 正交（义原子基）
+    J = ∂R_g/∂s = diag(α) W^T
+    M(g) = J^T diag(β) J = Σ_k λ_k w_k w_k^T ，λ_k = α_k² β_k
+    """
+
+    def __init__(self, d=D, n_atom=N_ATOM, rho=2.0, clip=True, metric="learned"):
+        super().__init__()
+        # metric="white"：义尺度定义在象的规范不变坐标上——先按编码器潜特征的经验协方差
+        # 白化 (z-μ)Σ^{-1/2}，再做义原子投影与 λ 加权。正交旋转 / 整体缩放不改变白化距离，
+        # 对应理论文档命题 2（潜欧氏不是规范不变量 → 义尺度必须是规范不变的）。
+        # 注意：白化统计用非持久 buffer，旧 checkpoint strict 加载不受影响。
+        self.metric = metric
+        self.register_buffer("z_mean", torch.zeros(d), persistent=False)
+        self.register_buffer("z_inv_sqrt", torch.eye(d), persistent=False)
+        self.register_buffer("z_stats_n", torch.zeros(()), persistent=False)
+        self.w_raw = nn.Parameter(torch.randn(d, n_atom) * 0.1)
+        self.alpha_net = nn.Sequential(nn.Linear(d + 4, 64), nn.SiLU(), nn.Linear(64, n_atom))
+        self.beta_raw = nn.Parameter(torch.zeros(n_atom))
+        self.suff = nn.Linear(n_atom, 4)     # 任务充分性探针：从义坐标读回物理量
+        self.adv = nn.Linear(n_atom, 2)      # 反探针：读回"不该被约束"的推动者位置（梯度反转）
+        self.rho = rho
+        self.clip = clip
+        self.n_atom = n_atom
+
+    def atoms(self):
+        q, r = torch.linalg.qr(self.w_raw)
+        return q * torch.sign(torch.diagonal(r)).unsqueeze(0)
+
+    @torch.no_grad()
+    def update_stats(self, s, momentum=0.99, eps_ratio=1e-3):
+        """EMA 更新潜特征均值/协方差的逆平方根（白化用；不反传、不入 state_dict，旧 ckpt 严格加载兼容）。"""
+        x = s.detach().float()
+        mu = x.mean(0)
+        if self.z_stats_n.item() == 0:
+            m_use = mu
+            xc = x - mu
+            cov = (xc.T @ xc) / max(x.shape[0] - 1, 1)
+            self._cov_est = cov.clone()
+        else:
+            m_use = momentum * self.z_mean + (1 - momentum) * mu
+            xc = x - m_use
+            cov_b = (xc.T @ xc) / max(x.shape[0] - 1, 1)
+            cov = momentum * self._cov_est + (1 - momentum) * cov_b
+            self._cov_est = cov.clone()
+        self.z_mean.copy_(m_use)
+        vals, vecs = torch.linalg.eigh(cov)
+        vals = vals.clamp_min(eps_ratio * vals.mean().clamp_min(1e-8))
+        self.z_inv_sqrt.copy_((vecs * vals.rsqrt().unsqueeze(0)) @ vecs.T)
+        self.z_stats_n += 1
+
+    def whiten(self, z):
+        return (z - self.z_mean) @ self.z_inv_sqrt
+
+    def alpha(self, s, goal_feat, tau=1.0):
+        return F.softmax(self.alpha_net(torch.cat([s, goal_feat], -1)) / tau, -1)
+
+    def readout(self, s, alpha):
+        return alpha * (s @ self.atoms())
+
+    def eigenvalues(self, alpha):
+        beta = F.softplus(self.beta_raw) + 1e-3
+        lam = (alpha ** 2) * beta
+        lam = lam / lam.sum(-1, keepdim=True)          # 固定迹 tr M = 1
+        if self.clip:                                   # 各向异性上界 λmax/λmin ≤ ρ
+            lo = 1.0 / (self.n_atom * self.rho)
+            hi = self.rho / self.n_atom
+            lam = lam.clamp(lo, hi)
+            lam = lam / lam.sum(-1, keepdim=True)
+        return lam
+
+    def dist(self, z, z2, alpha):
+        """义尺度距离 d_g。z, z2: (B,D)；alpha: (B,K)。
+
+        metric="learned"：dz = (z-z2) @ W；
+        metric="white"  ：dz = whiten(z-z2) @ W（旋转/缩放不变，见 __init__ 注释）。
+        """
+        w = self.atoms()                                # (D,K)
+        lam = self.eigenvalues(alpha)                   # (B,K)
+        if getattr(self, "metric", "learned") == "white":
+            dz = self.whiten(z) - self.whiten(z2)
+        else:
+            dz = z - z2
+        dz = dz @ w                                     # (B,K) 义坐标差
+        return ((dz ** 2) * lam).sum(-1).clamp_min(0).sqrt()
+
+    def dist_euclid_white(self, z, z2):
+        """白化欧氏距离（诊断用：无义原子/无 α 加权）。"""
+        dz = self.whiten(z) - self.whiten(z2)
+        return dz.norm(dim=1)
+
+    def spectrum_entropy(self, alpha):
+        lam = self.eigenvalues(alpha)
+        p = lam / lam.sum(-1, keepdim=True)
+        h = -(p * (p + 1e-8).log()).sum(-1)
+        return h / math.log(self.n_atom)
+
+
+# ------------------------------------------------------------------ 总装
+class FactorHeads(nn.Module):
+    """F1：把潜空间分成两半，各自只允许编码一个物理量。
+
+    前半 h = D//2 负责推动者 p_a，后半负责方块 p_b；
+    交叉探针（xa 用后半读 p_a、xb 用前半读 p_b）经梯度反转压制，
+    于是"另一方"的信息在各自子空间里不可线性读出。κ6 就用交叉探针的 R² 度量。
+    """
+
+    def __init__(self, d=D):
+        super().__init__()
+        h = d // 2
+        self.h = h
+        self.pa = nn.Linear(h, 2)
+        self.pb = nn.Linear(d - h, 2)
+        self.xa = nn.Linear(d - h, 2)
+        self.xb = nn.Linear(h, 2)
+
+    def split(self, s):
+        return s[:, :self.h], s[:, self.h:]
+
+    def own(self, s):
+        a, b = self.split(s)
+        return self.pa(a), self.pb(b)
+
+    def cross(self, s):
+        a, b = self.split(s)
+        return self.xa(revgrad(b, 1.0)), self.xb(revgrad(a, 1.0))
+
+
+class ContactHead(nn.Module):
+    """F2：象层的"接触节点"。预测下一步方块是否被真正推动（pushed）。"""
+
+    def __init__(self, d=D):
+        super().__init__()
+        self.net = nn.Sequential(nn.Linear(d, 64), nn.SiLU(), nn.Linear(64, 1))
+
+    def forward(self, s):
+        return self.net(s).squeeze(-1)
+
+
+class WXYJEPA(nn.Module):
+    def __init__(self, clip_metric=True, cin=2, obs=32, with_intent=False,
+                 with_roll=False, roll_k=4, roll_chunk=4, metric="learned"):
+        self.cin, self.obs = cin, obs
+        super().__init__()
+        self.enc = Encoder(cin=cin, obs=obs)
+        self.enc_t = Encoder(cin=cin, obs=obs)
+        self.enc_t.load_state_dict(self.enc.state_dict())
+        for p in self.enc_t.parameters():
+            p.requires_grad_(False)
+        self.pred = Predictor()
+        self.dec = Decoder(cout=cin, obs=obs)
+        self.readout = nn.Sequential(nn.Linear(D, 128), nn.SiLU(), nn.Linear(128, 4))
+        self.fsq = FSQ()
+        self.sigma = SymbolicDynamics()
+        self.lift = Lift()
+        self.idm = IDM()
+        self.edge = EdgeHead()
+        self.meaning = MeaningSpace(clip=clip_metric, metric=metric)
+        self.factor = FactorHeads()
+        self.contact_head = ContactHead()
+        # INTACT 意图头 G_η（共享 local/goal 的 action-law 算子）。默认不建，
+        # 保持 v1.2 旧 checkpoint（无 intent.* 键）严格加载兼容。
+        if with_intent:
+            from .intent import IntentActor
+            self.intent = IntentActor(d=D, n_do=N_DO)
+        else:
+            self.intent = None
+        # Roll-JEPA 组件：时间分解循环预测器 + 双端共享动作块头（默认不建，旧 ckpt 兼容）
+        if with_roll:
+            from .roll import RolloutPredictor, RollActionPolicy
+            self.roll = RolloutPredictor(d=D, k=roll_k)
+            self.policy = RollActionPolicy(d=D, goal_dim=4, chunk=roll_chunk)
+        else:
+            self.roll = None
+            self.policy = None
+
+    @torch.no_grad()
+    def ema_update(self, m=0.99):
+        for a, b in zip(self.enc_t.parameters(), self.enc.parameters()):
+            a.mul_(m).add_(b.detach(), alpha=1 - m)
+
+    def encode(self, o, target=False):
+        return (self.enc_t if target else self.enc)(o)
+
+    def goal_feat(self, state, goal):
+        """义条件输入：[目标位置, 方块->目标的相对向量]"""
+        return torch.cat([goal, state[:, 2:4] - goal], -1)
+
+
+def do_onehot(idx):
+    return F.one_hot(idx.long(), N_DO).float()
+
+
+def vicreg(s, std_w=1.0, cov_w=0.04, eps=1e-4):
+    s = s - s.mean(0)
+    std = (s.var(0) + eps).sqrt()
+    loss_var = F.relu(1.0 - std).mean()
+    n, d = s.shape
+    cov = (s.T @ s) / (n - 1)
+    off = cov - torch.diag(torch.diagonal(cov))
+    loss_cov = (off ** 2).sum() / d
+    return std_w * loss_var + cov_w * loss_cov
+
+
+def metric_weighted_mse(dz, alpha, meaning):
+    w = meaning.atoms()
+    lam = meaning.eigenvalues(alpha)
+    proj = dz @ w
+    return ((proj ** 2) * lam).sum(-1).mean()

@@ -1,0 +1,165 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="760" viewBox="0 0 1280 760" font-family="'Inter','PingFang SC','Noto Sans CJK SC',system-ui,-apple-system,'Segoe UI',sans-serif">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1220"/>
+      <stop offset="1" stop-color="#101a2e"/>
+    </linearGradient>
+    <linearGradient id="matter" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#2b6cb0"/><stop offset="1" stop-color="#4299e1"/>
+    </linearGradient>
+    <linearGradient id="form" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#6b46c1"/><stop offset="1" stop-color="#9f7aea"/>
+    </linearGradient>
+    <linearGradient id="meaning" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#b7791f"/><stop offset="1" stop-color="#ecc94b"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#000" flood-opacity="0.35"/>
+    </filter>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#94a3b8"/>
+    </marker>
+    <marker id="arrowWarm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#ecc94b"/>
+    </marker>
+  </defs>
+
+  <rect width="1280" height="760" fill="url(#bg)"/>
+  <!-- subtle grid -->
+  <g stroke="#1e293b" stroke-width="1" opacity="0.55">
+    <path d="M0 140 H1280 M0 300 H1280 M0 460 H1280 M0 620 H1280"/>
+    <path d="M200 0 V760 M420 0 V760 M640 0 V760 M860 0 V760 M1080 0 V760"/>
+  </g>
+
+  <!-- Header -->
+  <text x="56" y="66" fill="#f8fafc" font-size="30" font-weight="700" letter-spacing="0.5">WXY-JEPA</text>
+  <text x="270" y="66" fill="#94a3b8" font-size="18" font-weight="500">A Tri-Source World Model · 物 → 象 → 义</text>
+  <text x="1224" y="66" text-anchor="end" fill="#64748b" font-size="14">v1.5 · CPU-runnable research prototype</text>
+  <line x1="56" y1="88" x2="1224" y2="88" stroke="#1e293b" stroke-width="1.5"/>
+
+  <!-- ================= MATTER LAYER ================= -->
+  <rect x="56" y="116" width="152" height="148" rx="18" fill="url(#matter)" opacity="0.16" stroke="#4299e1" stroke-width="1.2"/>
+  <text x="80" y="160" fill="#63b3ed" font-size="26" font-weight="700">物</text>
+  <text x="80" y="188" fill="#f8fafc" font-size="17" font-weight="600">Matter</text>
+  <text x="80" y="212" fill="#94a3b8" font-size="12.5">raw observation</text>
+  <text x="80" y="232" fill="#94a3b8" font-size="12.5">noisy · momentary</text>
+
+  <g filter="url(#shadow)">
+    <rect x="244" y="116" width="250" height="148" rx="16" fill="#0f1a2e" stroke="#2b6cb0" stroke-width="1.5"/>
+    <rect x="244" y="116" width="8" height="148" rx="4" fill="#4299e1"/>
+  </g>
+  <text x="274" y="150" fill="#63b3ed" font-size="12" font-weight="700" letter-spacing="1.2">OBSERVATION</text>
+  <text x="274" y="180" fill="#f8fafc" font-size="17" font-weight="600">o_t ∈ R^(3×32×32)</text>
+  <text x="274" y="208" fill="#94a3b8" font-size="13">2D block-pushing frame</text>
+  <text x="274" y="230" fill="#94a3b8" font-size="13">contact · position · noise</text>
+
+  <line x1="494" y1="190" x2="546" y2="190" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <g filter="url(#shadow)">
+    <rect x="556" y="116" width="300" height="148" rx="16" fill="#0f1a2e" stroke="#2b6cb0" stroke-width="1.5"/>
+    <rect x="556" y="116" width="8" height="148" rx="4" fill="#4299e1"/>
+  </g>
+  <text x="586" y="150" fill="#63b3ed" font-size="12" font-weight="700" letter-spacing="1.2">ENCODER · E</text>
+  <text x="586" y="180" fill="#f8fafc" font-size="17" font-weight="600">s_t ∈ R^64</text>
+  <text x="586" y="208" fill="#94a3b8" font-size="13">latent state · EMA target Ē</text>
+  <text x="586" y="230" fill="#94a3b8" font-size="13">stop-gradient target column</text>
+
+  <line x1="856" y1="190" x2="908" y2="190" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <g filter="url(#shadow)">
+    <rect x="918" y="116" width="306" height="148" rx="16" fill="#0f1a2e" stroke="#2b6cb0" stroke-width="1.5"/>
+    <rect x="918" y="116" width="8" height="148" rx="4" fill="#4299e1"/>
+  </g>
+  <text x="948" y="150" fill="#63b3ed" font-size="12" font-weight="700" letter-spacing="1.2">DECODER · V^</text>
+  <text x="948" y="180" fill="#f8fafc" font-size="17" font-weight="600">ô = Dec(ŝ)</text>
+  <text x="948" y="208" fill="#94a3b8" font-size="13">verifier only · κ1 / κ1′</text>
+  <text x="948" y="230" fill="#94a3b8" font-size="13">never the training objective</text>
+
+  <!-- ================= FORM LAYER ================= -->
+  <rect x="56" y="300" width="152" height="148" rx="18" fill="url(#form)" opacity="0.16" stroke="#9f7aea" stroke-width="1.2"/>
+  <text x="80" y="344" fill="#b794f4" font-size="26" font-weight="700">象</text>
+  <text x="80" y="372" fill="#f8fafc" font-size="17" font-weight="600">Form</text>
+  <text x="80" y="396" fill="#94a3b8" font-size="12.5">quotient invariants</text>
+  <text x="80" y="416" fill="#94a3b8" font-size="12.5">discrete codebook</text>
+
+  <g filter="url(#shadow)">
+    <rect x="244" y="300" width="250" height="148" rx="16" fill="#120f24" stroke="#6b46c1" stroke-width="1.5"/>
+    <rect x="244" y="300" width="8" height="148" rx="4" fill="#9f7aea"/>
+  </g>
+  <text x="274" y="334" fill="#b794f4" font-size="12" font-weight="700" letter-spacing="1.2">QUOTIENT · FSQ</text>
+  <text x="274" y="364" fill="#f8fafc" font-size="17" font-weight="600">z_t ∈ {−1…1}^(16×16)</text>
+  <text x="274" y="392" fill="#94a3b8" font-size="13">finite scalar quantization</text>
+  <text x="274" y="414" fill="#94a3b8" font-size="13">equivalence classes of obs.</text>
+
+  <line x1="494" y1="374" x2="546" y2="374" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <g filter="url(#shadow)">
+    <rect x="556" y="300" width="300" height="148" rx="16" fill="#120f24" stroke="#6b46c1" stroke-width="1.5"/>
+    <rect x="556" y="300" width="8" height="148" rx="4" fill="#9f7aea"/>
+  </g>
+  <text x="586" y="334" fill="#b794f4" font-size="12" font-weight="700" letter-spacing="1.2">SYMBOLIC DYNAMICS · Σ</text>
+  <text x="586" y="364" fill="#f8fafc" font-size="17" font-weight="600">Σ(z_t, do) → ẑ_t+1</text>
+  <text x="586" y="392" fill="#94a3b8" font-size="13">discrete transition · interventions</text>
+  <text x="586" y="414" fill="#94a3b8" font-size="13">IDM · EdgeHead · Lift L</text>
+
+  <line x1="856" y1="374" x2="908" y2="374" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <g filter="url(#shadow)">
+    <rect x="918" y="300" width="306" height="148" rx="16" fill="#120f24" stroke="#6b46c1" stroke-width="1.5"/>
+    <rect x="918" y="300" width="8" height="148" rx="4" fill="#9f7aea"/>
+  </g>
+  <text x="948" y="334" fill="#b794f4" font-size="12" font-weight="700" letter-spacing="1.2">CANDIDATE POOL</text>
+  <text x="948" y="364" fill="#f8fafc" font-size="17" font-weight="600">C = {a_1 … a_33}</text>
+  <text x="948" y="392" fill="#94a3b8" font-size="13">16 directions × 2 magnitudes + stay</text>
+  <text x="948" y="414" fill="#94a3b8" font-size="13">pool size × discriminability</text>
+
+  <!-- ================= MEANING LAYER ================= -->
+  <rect x="56" y="484" width="152" height="148" rx="18" fill="url(#meaning)" opacity="0.16" stroke="#ecc94b" stroke-width="1.2"/>
+  <text x="80" y="528" fill="#f6e05e" font-size="26" font-weight="700">义</text>
+  <text x="80" y="556" fill="#f8fafc" font-size="17" font-weight="600">Meaning</text>
+  <text x="80" y="580" fill="#94a3b8" font-size="12.5">valuation · dynamics</text>
+  <text x="80" y="600" fill="#94a3b8" font-size="12.5">goal-conditioned metric</text>
+
+  <g filter="url(#shadow)">
+    <rect x="244" y="484" width="250" height="148" rx="16" fill="#1c1708" stroke="#b7791f" stroke-width="1.5"/>
+    <rect x="244" y="484" width="8" height="148" rx="4" fill="#ecc94b"/>
+  </g>
+  <text x="274" y="518" fill="#f6e05e" font-size="12" font-weight="700" letter-spacing="1.2">PREDICTOR · P</text>
+  <text x="274" y="548" fill="#f8fafc" font-size="17" font-weight="600">P(s_t, a_t) → ŝ_t+1</text>
+  <text x="274" y="576" fill="#94a3b8" font-size="13">residual dynamics in latent space</text>
+  <text x="274" y="598" fill="#94a3b8" font-size="13">predicts future, not pixels</text>
+
+  <line x1="494" y1="558" x2="546" y2="558" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <g filter="url(#shadow)">
+    <rect x="556" y="484" width="300" height="148" rx="16" fill="#1c1708" stroke="#b7791f" stroke-width="1.5"/>
+    <rect x="556" y="484" width="8" height="148" rx="4" fill="#ecc94b"/>
+  </g>
+  <text x="586" y="518" fill="#f6e05e" font-size="12" font-weight="700" letter-spacing="1.2">MEANING METRIC · d_g</text>
+  <text x="586" y="548" fill="#f8fafc" font-size="17" font-weight="600">d_g² = Σ_k λ_k (w_kᵀΔ)²</text>
+  <text x="586" y="576" fill="#94a3b8" font-size="13">8 meaning atoms α · eigenvalues clipped</text>
+  <text x="586" y="598" fill="#94a3b8" font-size="13">learned metric · not latent Euclidean</text>
+
+  <line x1="856" y1="558" x2="908" y2="558" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <g filter="url(#shadow)">
+    <rect x="918" y="484" width="306" height="148" rx="16" fill="#1c1708" stroke="#b7791f" stroke-width="1.5"/>
+    <rect x="918" y="484" width="8" height="148" rx="4" fill="#ecc94b"/>
+  </g>
+  <text x="948" y="518" fill="#f6e05e" font-size="12" font-weight="700" letter-spacing="1.2">INTENT · SADL · ROLL-JEPA</text>
+  <text x="948" y="548" fill="#f8fafc" font-size="17" font-weight="600">G_η(do | z, g) + supply/demand</text>
+  <text x="948" y="576" fill="#94a3b8" font-size="13">intent head · rollout predictor</text>
+  <text x="948" y="598" fill="#94a3b8" font-size="13">goal-conditioned planning priors</text>
+
+  <!-- Bottom loop -->
+  <path d="M 1071 632 V 664 Q 1071 680 1055 680 H 369 Q 353 680 353 664 V 634" fill="none" stroke="#ecc94b" stroke-width="2" stroke-dasharray="7 6" marker-end="url(#arrowWarm)"/>
+  <rect x="352" y="656" width="698" height="46" rx="23" fill="#0b1220" stroke="#334155" stroke-width="1.2"/>
+  <text x="701" y="684" text-anchor="middle" fill="#cbd5e1" font-size="14.5">
+    Three-source MPC · guarded(k=8, H=1) · CEM · evaluate K · ρ · closed-loop
+  </text>
+
+  <!-- Footer legend -->
+  <text x="56" y="728" fill="#64748b" font-size="12.5">物丰 Matter is abundant → 象大 Form is the quotient invariant → 义自在 Meaning is self-standing predictive structure</text>
+  <text x="1224" y="728" text-anchor="end" fill="#64748b" font-size="12.5">MIT License · WXY-JEPA v1.5</text>
+</svg>

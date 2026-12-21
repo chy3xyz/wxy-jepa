@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wxy-jepa"
+version = "1.5.0"
+description = "WXY-JEPA: a minimal, CPU-runnable tri-source (Matter-Form-Meaning) world-model prototype built around Joint Embedding Predictive Architectures."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "WXY-JEPA Contributors" }]
+keywords = [
+  "jepa",
+  "world-models",
+  "joint-embedding-predictive-architecture",
+  "discrete-representation",
+  "fsq",
+  "intent",
+  "symbolic-dynamics",
+  "level-playing-fields",
+]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Science/Research",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+  "torch>=2.0",
+  "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+plot = ["matplotlib>=3.7"]
+dev = [
+  "matplotlib>=3.7",
+  "pytest>=7.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["wxyjepa*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

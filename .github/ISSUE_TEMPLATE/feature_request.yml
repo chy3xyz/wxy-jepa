@@ -1,0 +1,44 @@
+name: Feature request / Experiment proposal
+description: Propose a new domain, module, diagnostic, or theory revision.
+title: "[Proposal] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or question
+      description: What is missing, ambiguous, or untested?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: What should be added or changed? Link to theory/experiment sections if relevant.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Matter (encoder / decoder / predictor)
+        - Form (FSQ / symbolic dynamics / Lift / IDM)
+        - Meaning (metric / intent / SADL)
+        - Rollout / planning
+        - Evaluation / diagnostics
+        - New domain
+        - Documentation / tooling
+        - Theory
+    validations:
+      required: true
+  - type: textarea
+    id: validation
+    attributes:
+      label: How to validate
+      description: Which metrics (K, ρ, guarded success, etc.) and how many seeds?
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any simpler options or related work.

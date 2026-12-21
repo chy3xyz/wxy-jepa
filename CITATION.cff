@@ -1,0 +1,26 @@
+cff-version: 1.2.0
+message: "If you use WXY-JEPA in your research, please cite this software."
+type: software
+title: "WXY-JEPA: A Minimal Tri-Source (Matter-Form-Meaning) World Model on Joint Embedding Predictive Architectures"
+version: 1.5.0
+date-released: 2026-12-21
+license: MIT
+abstract: >-
+  WXY-JEPA is a minimal, CPU-runnable research prototype that instantiates
+  JEPA-style predictive world models through a three-source framework:
+  Matter (raw observation), Form (quotient invariants over a discrete FSQ
+  codebook and symbolic dynamics), and Meaning (a learned, goal-conditioned
+  metric plus an INTACT-style intent head and SADL supply-demand regularizer).
+  It is designed for structural verification and controlled ablations, not
+  as a benchmark leaderboard entry.
+keywords:
+  - JEPA
+  - world models
+  - joint embedding predictive architecture
+  - finite scalar quantization
+  - symbolic dynamics
+  - goal-conditioned metric
+  - intent inference
+  - representation learning
+authors:
+  - name: "WXY-JEPA Contributors"

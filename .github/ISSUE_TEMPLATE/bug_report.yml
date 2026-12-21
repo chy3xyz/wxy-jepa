@@ -1,0 +1,59 @@
+name: Bug report
+description: Report a reproducibility failure, crash, or incorrect metric.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Please include the exact command, seed, and environment.
+  - type: input
+    id: version
+    attributes:
+      label: WXY-JEPA version / commit
+      placeholder: "e.g. 1.5.0 or commit hash"
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Exact command
+      description: The full `python -m wxyjepa.train ...` or script invocation.
+      render: shell
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      placeholder: "OS, Python, PyTorch, CPU/GPU"
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior / number
+      description: If a metric differs, state the expected value and where it is reported (docs/experiments.md, results/*.json).
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior / traceback
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Additional context
+      description: Result JSON (or key metrics), seed count, anything else that helps reproduce.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I ran `python scripts/test_roll.py` and `pytest -q tests`
+          required: false
+        - label: I searched existing issues
+          required: false
