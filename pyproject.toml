@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wxy-jepa"
-version = "1.5.3"
-description = "WXY-JEPA: a minimal, CPU & Apple MPS tri-source (Matter-Form-Meaning) world-model prototype built around Joint Embedding Predictive Architectures."
+version = "2.0.0"
+description = "WXY-JEPA: tri-source (Matter-Form-Meaning) world model with gauge-invariant Form distance, multi-step meaning metric, and RuntimeSafetyGuard."
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
@@ -27,7 +27,7 @@ keywords = [
   "level-playing-fields",
 ]
 classifiers = [
-  "Development Status :: 3 - Alpha",
+  "Development Status :: 4 - Beta",
   "Intended Audience :: Science/Research",
   "License :: OSI Approved :: MIT License",
   "Programming Language :: Python :: 3",

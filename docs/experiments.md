@@ -280,3 +280,31 @@ All runs use `--env pusht --sadl 0.01 --no_priv_state --causal_self --roll_w 1.0
 - **Monotonic additive gains**: adding `--s4_stable` cuts `κ2` by 63%, restores `ρ_wxy` to `0.502`, doubles `guarded_sigma_roll` (`0.200 → 0.394`), and multiplies `roll_wxy_h4` by **5.0×** (`0.072 → 0.361`); seed 1 `cont_sigma` hits **`0.850`** (highest zero-privilege single-seed score in the repo).
 - **Adding `--metric gauge` on top of `--s4_stable`**: lifts `K` to **`0.770 ± 0.035`** (beating the no-rollout pure tri-source baseline `0.759 ± 0.069` with half the variance), slashes `κ2` further to **`0.111 ± 0.017`** (−77% vs baseline), cuts `κ4` by `0.104`, and pushes `guarded_sigma_roll` to **`0.483 ± 0.157`** (**2.4×** over baseline, beating 1-step `guarded_sigma = 0.461`).
 - **Theoretical insight**: when unanchored 96×96 encoders fold nonlinearly (seeds 0/2 have `ρ_euc = −0.19 / −0.55`), unsupervised gauge-invariant distances (`euclid_gauge`, `form_gauge`) also flip sign because they lack goal directionality; combining Tikhonov gauge coordinates with Meaning alignment (`metric="gauge"`) and `--s4_stable` recovers both directionality (`ρ_wxy = +0.485`) and cross-seed stability (`K SD = 0.035`).
+
+## 12. Productionization, MPPI / Export benchmarks & Zero-privilege Anti-folding (`--slow_feat`, v2.0.0)
+
+### 12.1 96×96 PushT zero-privilege anti-folding ablation (`--slow_feat 0.2`, 3 seeds)
+
+To directly cure the unanchored encoder folding observed in Section 11.3 (`ρ_euc < 0` on seeds 0 & 2), v2.0.0 adds an optional S1 temporal slow-feature + time-contrastive regularizer (`--slow_feat`):
+\[
+\mathcal{L}_{\text{slow}} = 0.25\,\|s_{t+1} - s_t\|_2^2 + \operatorname{ReLU}\!\bigl(\|s_{t+1} - s_t\|_2 - \|s_{\text{far}} - s_t\|_2 + 0.5\bigr)
+\]
+where \(s_{\text{far}}\) is a random in-batch state from another trajectory/timestep.
+
+All runs use `--env pusht --episodes 400 --sadl 0.01 --no_priv_state --causal_self --roll_w 1.0 --roll_sg --multistep_dg 0.5 --s4_stable --metric gauge` (3 seeds):
+
+| Group (3 seeds, zero state labels) | K | κ2 | `ρ_euc` ↑ | `ρ_euc_gauge` ↑ | `ρ_form_gauge` ↑ | `hit_fg` ↑ | `guarded_sigma` ↑ | `gs_roll (H=4)` ↑ | **`guarded_form_gauge`** ↑ | `greedy_fg` ↑ |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `v16_pusht_pure_s4stable_gauge` (no `slow_feat`) | **0.770±0.035** | **0.111±0.017** | −0.068±0.449 | −0.100±0.390 | −0.097±0.355 | 0.362±0.267 | 0.461±0.217 | **0.483±0.157** | 0.367±0.268 | 0.217±0.157 |
+| **`v20_pusht_pure_sf`** (`+ --slow_feat 0.2`) | 0.657±0.045 | 0.532±0.133 | **+0.410±0.036** | **+0.334±0.056** | **+0.302±0.132** | **0.707±0.116** | **0.500±0.268** | 0.406±0.146 | **0.644±0.195** (s0 **0.917**) | **0.406±0.239** |
+
+- **Cures zero-privilege encoder folding across 3/3 seeds**: `ρ_euc` flips from `−0.068 ± 0.449` (`[−0.190, +0.532, −0.546]`) to **`+0.410 ± 0.036`** (`[+0.452, +0.415, +0.364]`, **12.5× lower SD**). Unsupervised gauge distances `ρ_euc_gauge` (`+0.334 ± 0.056`, top-1 hit `0.744`) and `ρ_form_gauge` (`+0.302 ± 0.132`, top-1 hit `0.707`) are positive on all 3 seeds.
+- **New zero-privilege planning record**: `guarded_form_gauge` jumps **+0.278 (+76%)** to **`0.644 ± 0.195`** (seed 0 `0.917`), and `greedy_form_gauge` / `greedy_euclid` / `roll_euclid_h4` (`0.078 → 0.150`) all improve substantially.
+- **Honest trade-off**: `--slow_feat 0.2` expands state-space spread, raising `κ2` (`0.111 → 0.532`, `K: 0.770 → 0.657`) and slightly reducing multi-step `guarded_sigma_roll` (`0.483 → 0.406`). Tuning `slow_feat ∈ [0.05, 0.10]` or increasing S2 predictor budget is a straightforward follow-up to capture both unfolded geometry and low `κ2`.
+
+### 12.2 Production inference & static-graph export benchmarks (96×96 PushT, CPU)
+
+Measured on `model_v16_pusht_ms_cont_s0.pt` (Apple M5 Max CPU, 30 eval episodes for closed-loop planning; 50 runs after 10 warmup for static-graph step latency):
+
+- **Closed-loop `WXYAgent` + `RuntimeSafetyGuard`**: `cont_sigma = 1.000` (5.1 steps, P50 `2.77 ms` / ~360 Hz), `guarded_sigma_roll = 0.967` (8.3 steps, P50 `4.02 ms` / ~248 Hz), `mppi = 0.733` (P50 `4.56 ms`), `mppi_roll = 0.667` (P50 `6.73 ms`).
+- **Static-graph `ExportedProgram` (`.pt2`, `WXYStepModule`, 25 candidates)**: `5.90 MB`, exact numerical parity (`max_diff = 0.00e+00`), Eager P50 `1.83 ms` / P99 `6.48 ms` (`444.8 Hz`) vs `.pt2` P50 `2.01 ms` / **P99 `2.58 ms`** (−60% tail latency, **`479.7 Hz`**).

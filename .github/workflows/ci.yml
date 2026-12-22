@@ -35,7 +35,9 @@ jobs:
       - name: Smoke tests
         run: pytest -q tests
 
-      - name: Short training smoke run
+      - name: Short training smoke run + bundle roundtrip
         run: |
-          python -m wxyjepa.train --episodes 30 --s1 80 --s2 60 --s3 40 --s4 20 --out results/ci_smoke.json
+          python -m wxyjepa.train --episodes 30 --s1 80 --s2 60 --s3 40 --s4 20 --s4_stable --metric gauge --save_bundle results/ci_bundle --out results/ci_smoke.json
           test -f results/ci_smoke.json
+          test -f results/ci_bundle/manifest.json
+          test -f results/ci_bundle/gauge_stats.pt

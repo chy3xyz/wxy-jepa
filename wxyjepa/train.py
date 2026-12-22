@@ -9,6 +9,8 @@ import torch
 import torch.nn.functional as F
 
 from . import env
+from .bundle import extract_model_config, save_bundle
+from .config import PlanConfig, SafetyConfig
 from .domain import Domain
 from .model import revgrad, D, N_DO, WXYJEPA, do_onehot, vicreg
 from .sadl import sadl_bridge
@@ -53,6 +55,24 @@ class Data:
         prev_a[1:] = a_np[:-1]
         prev_a[np.arange(self.n) % EP_LEN == 0] = 0.0
         self.prev_a = torch.as_tensor(prev_a)
+
+    def slice_episodes(self, ep_indices):
+        """按整条 episode 切片返回独立子集（用于零泄漏 train/val 切分）。"""
+        sub = object.__new__(Data)
+        idx = np.concatenate([np.arange(e * EP_LEN, (e + 1) * EP_LEN) for e in ep_indices])
+        t_idx = torch.as_tensor(idx, dtype=torch.long)
+        sub.theta = self.theta[t_idx]
+        sub.s = self.s[t_idx]
+        sub.s2 = self.s2[t_idx]
+        sub.a = self.a[t_idx]
+        sub.do = self.do[t_idx]
+        sub.contact = self.contact[t_idx]
+        sub.goal = self.goal[t_idx]
+        sub.n = sub.s.shape[0]
+        sub.s_goal = self.s_goal[t_idx]
+        sub.prev_do = self.prev_do[t_idx]
+        sub.prev_a = self.prev_a[t_idx]
+        return sub
 
     def batch(self, bs, rng):
         idx = torch.as_tensor(rng.integers(0, self.n, bs))
@@ -154,7 +174,7 @@ def stage1(m, data, rng, steps=400, bs=64, lr=1e-3, log=50, factor=0.0,
            intent_local=0.0, intent_goal=0.0, sadl=0.0,
            roll_w=0.0, roll_policy_w=0.0, roll_k=4, roll_chunk=4, roll_noreg=False,
            roll_sg=False, local_detach=False, shuffle_intent_do=False,
-           no_priv_state=False, causal_self=False, cont_act=0.0):
+           no_priv_state=False, causal_self=False, cont_act=0.0, slow_feat=0.0):
     has_intent = getattr(m, "intent", None) is not None
     has_cont_act = getattr(m, "cont_act", None) is not None
     has_roll = getattr(m, "roll", None) is not None
@@ -215,6 +235,15 @@ def stage1(m, data, rng, steps=400, bs=64, lr=1e-3, log=50, factor=0.0,
             d_neg = (p_neg - s_tgt).pow(2).mean(dim=1)
             l_cf = F.relu(d_pos - d_neg + 0.08).mean()
             loss = loss + 0.5 * l_aidm + 0.5 * l_cf
+        if slow_feat > 0:
+            # v2.0 慢特征 + 时间拓扑反折叠正则（零特权）：
+            # 1) 相邻帧潜位移光滑（慢特征）；2) 批内随机远帧距离须显著大于相邻帧，防止编码器非线性折叠
+            s2_on_sf = m.enc(b["o2"])
+            d_adj = (s2_on_sf - s).norm(dim=1)
+            perm_sf = torch.randperm(bs, device=DEV)
+            d_far = (s[perm_sf].detach() - s).norm(dim=1)
+            l_sf = 0.25 * d_adj.pow(2).mean() + F.relu(d_adj - d_far + 0.5).mean()
+            loss = loss + slow_feat * l_sf
         if factor > 0:
             # F1：前半只编码 p_a、后半只编码 p_b。
             # own 探针保证"该读的读得出"，交叉项用标准化互协方差（线性 CCA 惩罚）压"不该读的"。
@@ -1264,6 +1293,12 @@ def main():
                     help="v1.6 S3 多步义尺度对齐权重（需配 --roll_w > 0 与 --roll_sg，在 K 步推演终点学习 d_g 而不旋转编码器）")
     ap.add_argument("--s4_stable", action="store_true",
                     help="v1.6 零特权 S4 稳定化：S4 冻结义层+象层保真+梯度裁剪，结束后执行轻量 S3b 义层再校准")
+    ap.add_argument("--slow_feat", type=float, default=0.0,
+                    help="v2.0 S1 慢特征+时间拓扑反折叠正则权重（零特权，抑制无锚定编码器非线性折叠 ρ_euc < 0）")
+    ap.add_argument("--val_ratio", type=float, default=0.0,
+                    help="v2.0 按 episode 切分独立验证集比例（默认 0.0 兼容旧评测；>0 时 evaluate 与安全阈值在 val 上计算）")
+    ap.add_argument("--save_bundle", type=str, default="",
+                    help="v2.0 导出自描述 Checkpoint Bundle 目录（含 config.json / weights.pt / gauge_stats.pt / manifest.json）")
     args = ap.parse_args()
 
     os.makedirs("results", exist_ok=True)
@@ -1282,8 +1317,18 @@ def main():
     torch.manual_seed(args.seed); np.random.seed(args.seed)
     rng = np.random.default_rng(args.seed)
     print(f"[data] 采集 {args.episodes} 条 episode ...")
-    data = Data(args.episodes, seed=args.seed)
-    print(f"[data] 转移数 = {data.n}")
+    full_data = Data(args.episodes, seed=args.seed)
+    if args.val_ratio > 0:
+        n_eps = full_data.n // EP_LEN
+        n_val = max(1, int(round(n_eps * args.val_ratio)))
+        perm = rng.permutation(n_eps)
+        data = full_data.slice_episodes(perm[:-n_val])
+        val_data = full_data.slice_episodes(perm[-n_val:])
+        print(f"[data] train 转移数 = {data.n} ({n_eps - n_val} eps) | val 转移数 = {val_data.n} ({n_val} eps)")
+    else:
+        data = full_data
+        val_data = full_data
+        print(f"[data] 转移数 = {data.n}")
 
     with_roll = bool(args.roll_w > 0 or args.roll_policy_w > 0)
     m = WXYJEPA(clip_metric=bool(args.clip), cin=DOM.cin, obs=DOM.obs,
@@ -1311,7 +1356,7 @@ def main():
                 roll_sg=args.roll_sg, local_detach=args.intent_local_detach,
                 shuffle_intent_do=args.shuffle_intent_do,
                 no_priv_state=args.no_priv_state, causal_self=args.causal_self,
-                cont_act=args.cont_act)
+                cont_act=args.cont_act, slow_feat=args.slow_feat)
     print("[S2] 象层接地")
     h2 = stage2(m, data, rng, steps=args.s2, contact=args.contact)
     print("[S3] 义层对齐")
@@ -1338,14 +1383,14 @@ def main():
                    roll_k=args.roll_k, roll_chunk=args.roll_chunk)
 
     res = dict(args=vars(args))
-    res["kappa"] = evaluate(m, data, rng)
+    res["kappa"] = evaluate(m, val_data, rng)
     print("[metrics]", json.dumps({k: (round(v, 4) if isinstance(v, float) else v)
                                    for k, v in res["kappa"].items()}))
     # 逐帧规划/排序为 batch=1 串行步进：若训练在 MPS 上，切回 CPU 可避免 GPU 同步瓶颈
     if DEV.type == "mps":
         DEV = torch.device("cpu")
         m = m.to(DEV)
-    res["ranking"] = ranking_eval(m, data, rng,
+    res["ranking"] = ranking_eval(m, val_data, rng,
                                   modes=("wxy", "euclid", "euclid_white", "euclid_gauge", "form_gauge", "oracle"))
     modes = ("wxy", "symbolic", "guarded_sigma", "guarded_form_gauge", "cont_sigma",
              "euclid_h3", "euclid_h8", "oracle")
@@ -1375,6 +1420,17 @@ def main():
     torch.save({k: v.detach().cpu() for k, v in m.state_dict().items()},
                f"results/model_{tag}.pt")
     print(f"[ckpt] results/model_{tag}.pt")
+    if args.save_bundle:
+        abstain_thr = None
+        if "failure" in res and res["failure"]:
+            first_f = next(iter(res["failure"].values()))
+            abstain_thr = first_f.get("abstain_thr90")
+        m_cfg = extract_model_config(m, env=args.env, cin=DOM.cin, obs=DOM.obs, u_max=DOM.U_MAX, n_do=DOM.N_DO)
+        default_mode = "guarded_sigma_roll" if with_roll else ("cont_guarded" if args.cont_act > 0 else "guarded_sigma")
+        p_cfg = PlanConfig(mode=default_mode, safety=SafetyConfig(abstain_threshold=abstain_thr))
+        save_bundle(args.save_bundle, m, model_cfg=m_cfg, plan_cfg=p_cfg,
+                    metadata={"seed": args.seed, "K": res["kappa"]["K"], "out": args.out})
+        print(f"[bundle] {args.save_bundle}")
     with open(args.out, "w") as f:
         json.dump(res, f, ensure_ascii=False, indent=2)
     print(f"[done] {time.time()-t0:.1f}s -> {args.out}")

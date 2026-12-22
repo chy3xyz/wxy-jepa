@@ -61,12 +61,13 @@ class Predictor(nn.Module):
     """残差式动力学：s' = s + 0.5·g(s, 20a)。
 
     恒等映射是默认解（低速转移本就接近驻留），网络只需建模"改变量"，
-    这样动作通道的信噪比高得多，规划时 CEM 才有可用的梯度。
+    这样动作通道的信噪比高得多，规划时 CEM/MPPI 才有可用的梯度。
     """
 
-    def __init__(self, d=D):
+    def __init__(self, d=D, a_dim=2):
         super().__init__()
-        self.net = nn.Sequential(nn.Linear(d + 2, 192), nn.SiLU(),
+        self.a_dim = int(a_dim)
+        self.net = nn.Sequential(nn.Linear(d + self.a_dim, 192), nn.SiLU(),
                                  nn.Linear(192, 192), nn.SiLU(), nn.Linear(192, d))
 
     def forward(self, s, a):
@@ -373,10 +374,10 @@ class ContactHead(nn.Module):
 
 
 class WXYJEPA(nn.Module):
-    def __init__(self, clip_metric=True, cin=2, obs=32, with_intent=False,
+    def __init__(self, clip_metric=True, cin=2, obs=32, a_dim=2, with_intent=False,
                  with_roll=False, roll_k=4, roll_chunk=4, metric="learned", n_ens=1,
                  with_causal_self=False, with_cont_act=False):
-        self.cin, self.obs = cin, obs
+        self.cin, self.obs, self.a_dim = cin, obs, int(a_dim)
         self.n_ens = int(n_ens)
         super().__init__()
         self.enc = Encoder(cin=cin, obs=obs)
@@ -384,16 +385,16 @@ class WXYJEPA(nn.Module):
         self.enc_t.load_state_dict(self.enc.state_dict())
         for p in self.enc_t.parameters():
             p.requires_grad_(False)
-        self.pred = Predictor()
+        self.pred = Predictor(a_dim=self.a_dim)
         # 多预测器集成（n_ens > 1 时启用，实现“义可失败”认知不确定性；默认不建以兼容旧 ckpt）
         if self.n_ens > 1:
-            self.pred_ens = nn.ModuleList([Predictor() for _ in range(self.n_ens - 1)])
+            self.pred_ens = nn.ModuleList([Predictor(a_dim=self.a_dim) for _ in range(self.n_ens - 1)])
         else:
             self.pred_ens = None
         # 纯自监督本体逆动力学头：(s_t, s_{t+1}) -> 连续动作 a_t（零真值状态监督，默认不建兼容旧 ckpt）
         if with_causal_self:
             self.act_idm = nn.Sequential(
-                nn.Linear(D * 2, 128), nn.SiLU(), nn.Linear(128, 2)
+                nn.Linear(D * 2, 128), nn.SiLU(), nn.Linear(128, self.a_dim)
             )
         else:
             self.act_idm = None
@@ -419,14 +420,14 @@ class WXYJEPA(nn.Module):
         # v1.6 连续动作头（替代 33 符号离散字母表，消除 ≈11° 量化误差；默认不建兼容旧 ckpt）
         if with_cont_act:
             from .intent import ContinuousActionHead
-            self.cont_act = ContinuousActionHead(d=D)
+            self.cont_act = ContinuousActionHead(d=D, a_dim=self.a_dim)
         else:
             self.cont_act = None
         # Roll-JEPA 组件：时间分解循环预测器 + 双端共享动作块头（默认不建，旧 ckpt 兼容）
         if with_roll:
             from .roll import RolloutPredictor, RollActionPolicy
-            self.roll = RolloutPredictor(d=D, k=roll_k)
-            self.policy = RollActionPolicy(d=D, goal_dim=4, chunk=roll_chunk)
+            self.roll = RolloutPredictor(d=D, a_dim=self.a_dim, k=roll_k)
+            self.policy = RollActionPolicy(d=D, goal_dim=4, a_dim=self.a_dim, chunk=roll_chunk)
         else:
             self.roll = None
             self.policy = None

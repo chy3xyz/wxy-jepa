@@ -4,6 +4,24 @@ All notable changes to WXY-JEPA are documented here. The project is a
 research prototype; version numbers track the experimental milestones in
 [`docs/experiments.md`](docs/experiments.md).
 
+## [2.0.0] — 2026-12-23
+
+Production-ready Phase 1 engineering foundation: modular SDK, self-describing Checkpoint Bundle, online RuntimeSafetyGuard, and zero-leak train/val/test splitting.
+
+### Added
+- **Typed configuration (`wxyjepa/config.py`)**: `ModelConfig`, `TrainConfig`, `PlanConfig`, `SafetyConfig` with pre-flight cross-field `.validate()` and JSON serialization.
+- **Self-describing Checkpoint Bundle (`wxyjepa/bundle.py`)**: `save_bundle` / `load_bundle` persisting `manifest.json`, `config.json`, `weights.pt` (loaded strictly with `weights_only=True`), and `gauge_stats.pt` (preserving non-persistent `z_mean / z_inv_sqrt / z_gauge_inv_sqrt / f_mean / f_gauge_inv_sqrt` buffers across restarts).
+- **Stateless thread-safe planner (`wxyjepa/planners.py`)**: `WXYPlanner` + `ActionResult` with zero global `DOM`/`DEV` state, supporting concurrent multi-instance planning across all mainstream modes.
+- **Production inference SDK (`wxyjepa/agent.py`)**: `WXYAgent.from_bundle()` + online `RuntimeSafetyGuard` (NaN/Inf & shape circuit breaker, three-source uncertainty abstention with `zero`/`hold`/`custom` fallbacks, P50/P99 latency tracking; CPU P50 `1.64 ms` / P99 `2.44 ms`).
+- **Environment adapter & zero-leak dataset (`wxyjepa/data.py`)**: `EnvironmentAdapter` ABC, `DomainAdapter`, and `EpisodeBuffer` with episode-level `split(val_ratio, test_ratio)` and offline `.npz` I/O.
+- **Arbitrary `action_dim` generalization + MPPI sequence planning**: extended `Predictor`, `WXYJEPA`, `ModelConfig`, `WXYPlanner`, and `WXYAgent` to arbitrary `a_dim` (default `2`, 100% backward compatible); added multi-step sequence optimizers `mppi` and `mppi_roll` (with `cont_act` warm-start).
+- **Gymnasium adapter (`wxyjepa/gym_adapter.py`)**: `GymAdapter` wrapping any Gymnasium/Gym image environment with automatic `(H,W,C)->(C,H,W)` resizing and asymmetric action-range linear mapping.
+- **Modular resumable trainer (`wxyjepa/trainer.py`)**: stateless `WXYTrainer` with checkpoint resume (`save_train_state` / `resume_from`), NaN/Inf gradient circuit breaker, validation best-weight retention, and one-call `export_bundle()`.
+- **Static-graph deployment export & latency benchmarking (`wxyjepa/export.py`)**: `WXYStepModule`, `export_program()` (PyTorch 2.x `torch.export.export` -> `.pt2` with `torch.jit.trace` fallback), `export_onnx()`, and `benchmark_latency()`. On 96×96 PushT (25 candidates, CPU), `.pt2` (`5.90 MB`, `max_diff = 0.00e+00`) cuts `P99` latency by 60% (`6.48 ms → 2.58 ms`, `479.7 Hz`).
+- **Zero-privilege S1 slow-feature anti-folding (`--slow_feat`)**: adds `0.25·‖s_{t+1} - s_t‖² + relu(‖s_{t+1} - s_t‖ - ‖s_far - s_t‖ + 0.5)` to S1 under `--no_priv_state`. On 96×96 PushT zero-privilege (3 seeds, `--slow_feat 0.2 --s4_stable --metric gauge --multistep_dg 0.5`), cures encoder folding (`ρ_euc`: `−0.068 ± 0.449 → +0.410 ± 0.036`, 3/3 seeds positive, 12.5× lower SD; `ρ_form_gauge`: `−0.097 → +0.302`) and sets a new zero-privilege record on `guarded_form_gauge = 0.644 ± 0.195` (+0.278, s0 `0.917`), with the honest trade-off of higher `κ2` (`0.111 → 0.532`) and slightly lower `guarded_sigma_roll` (`0.483 → 0.406`).
+- **Training CLI & CI upgrades**: `--val_ratio`, `--save_bundle`, and `--slow_feat` in `wxyjepa/train.py`; `tests/test_production.py` (8 comprehensive production tests covering version consistency, bundle roundtrip, concurrency, safety circuit breakers, 7-DoF `MPPI_roll` + `GymAdapter`, `WXYTrainer` resume, and `.pt2` export roundtrip + benchmark); upgraded `.github/workflows/ci.yml`.
+- Unified package version to `2.0.0` across `pyproject.toml` and `wxyjepa/__init__.py` and exported public SDK APIs.
+
 ## [1.6.1] — 2026-12-21
 
 Zero-privilege S4 stabilization (`--s4_stable`) and Tikhonov-damped Gauge-invariant Form distance (`--metric gauge`, `FSQ.dist_form_gauge`).
