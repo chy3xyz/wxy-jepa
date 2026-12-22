@@ -293,14 +293,14 @@ where \(s_{\text{far}}\) is a random in-batch state from another trajectory/time
 
 All runs use `--env pusht --episodes 400 --sadl 0.01 --no_priv_state --causal_self --roll_w 1.0 --roll_sg --multistep_dg 0.5 --s4_stable --metric gauge` (3 seeds):
 
-| Group (3 seeds, zero state labels) | K | κ2 | `ρ_euc` ↑ | `ρ_euc_gauge` ↑ | `ρ_form_gauge` ↑ | `hit_fg` ↑ | `guarded_sigma` ↑ | `gs_roll (H=4)` ↑ | **`guarded_form_gauge`** ↑ | `greedy_fg` ↑ |
+| Group (3 seeds, zero state labels) | K | κ2 | κ4 | `ρ_wxy` ↑ | `ρ_euc` ↑ | `ρ_form_gauge` ↑ | `guarded_sigma` ↑ | **`gs_roll (H=4)`** ↑ | **`guarded_form_gauge`** ↑ | `roll_wxy_h4` ↑ |
 |---|---|---|---|---|---|---|---|---|---|---|
-| `v16_pusht_pure_s4stable_gauge` (no `slow_feat`) | **0.770±0.035** | **0.111±0.017** | −0.068±0.449 | −0.100±0.390 | −0.097±0.355 | 0.362±0.267 | 0.461±0.217 | **0.483±0.157** | 0.367±0.268 | 0.217±0.157 |
-| **`v20_pusht_pure_sf`** (`+ --slow_feat 0.2`) | 0.657±0.045 | 0.532±0.133 | **+0.410±0.036** | **+0.334±0.056** | **+0.302±0.132** | **0.707±0.116** | **0.500±0.268** | 0.406±0.146 | **0.644±0.195** (s0 **0.917**) | **0.406±0.239** |
+| `v16_pusht_pure_s4stable_gauge` (`slow_feat=0.00`) | 0.770±0.035 | **0.111±0.017** | 0.555±0.133 | 0.485±0.124 | −0.068±0.449 | −0.097±0.355 | 0.461±0.217 | 0.483±0.157 | 0.367±0.268 | 0.356±0.067 |
+| `v20_pusht_pure_sf005` (`slow_feat=0.05`) | **0.781±0.024** | 0.271±0.089 | **0.423±0.046** | 0.438±0.157 | −0.068±0.112 | −0.043±0.132 | 0.533±0.295 | 0.439±0.248 | 0.506±0.218 | 0.350±0.167 |
+| **`v20_pusht_pure_sf010` (`slow_feat=0.10`, sweet spot)** | 0.732±**0.005** | 0.373±0.074 | 0.555±0.064 | **0.550±0.125** | +0.196±0.133 (3/3 > 0) | +0.161±0.036 | **0.728±0.161** | **0.533±0.125** | **0.806±0.110** (`[0.883,0.650,0.883]`) | **0.411±0.173** |
+| `v20_pusht_pure_sf` (`slow_feat=0.20`) | 0.657±0.045 | 0.532±0.133 | 0.830±0.177 | 0.458±0.161 | **+0.410±0.036** | **+0.302±0.132** | 0.500±0.268 | 0.406±0.146 | 0.644±0.195 (s0 **0.917**) | 0.389±0.201 |
 
-- **Cures zero-privilege encoder folding across 3/3 seeds**: `ρ_euc` flips from `−0.068 ± 0.449` (`[−0.190, +0.532, −0.546]`) to **`+0.410 ± 0.036`** (`[+0.452, +0.415, +0.364]`, **12.5× lower SD**). Unsupervised gauge distances `ρ_euc_gauge` (`+0.334 ± 0.056`, top-1 hit `0.744`) and `ρ_form_gauge` (`+0.302 ± 0.132`, top-1 hit `0.707`) are positive on all 3 seeds.
-- **New zero-privilege planning record**: `guarded_form_gauge` jumps **+0.278 (+76%)** to **`0.644 ± 0.195`** (seed 0 `0.917`), and `greedy_form_gauge` / `greedy_euclid` / `roll_euclid_h4` (`0.078 → 0.150`) all improve substantially.
-- **Honest trade-off**: `--slow_feat 0.2` expands state-space spread, raising `κ2` (`0.111 → 0.532`, `K: 0.770 → 0.657`) and slightly reducing multi-step `guarded_sigma_roll` (`0.483 → 0.406`). Tuning `slow_feat ∈ [0.05, 0.10]` or increasing S2 predictor budget is a straightforward follow-up to capture both unfolded geometry and low `κ2`.
+- **Golden sweet spot at `--slow_feat 0.10`**: `0.05` is too weak to unfold `ρ_euc` (`−0.068`), whereas `0.20` over-spreads the state space (`κ2 = 0.532`, `κ4 = 0.830`). At **`--slow_feat 0.10`**, `ρ_euc` flips positive on **3/3 seeds** (`[+0.154, +0.376, +0.059]`), `K` stabilizes with near-zero variance (`0.732 ± 0.005`), and **every planning metric peaks simultaneously**: `guarded_form_gauge = 0.806 ± 0.110` (**2.2×** baseline, nearly matching privileged `oracle` CEM `0.811`), `guarded_sigma = 0.728 ± 0.161`, `guarded_sigma_roll = 0.533 ± 0.125`, `roll_wxy_h4 = 0.411 ± 0.173`, and `ρ_wxy = 0.550 ± 0.125`.
 
 ### 12.2 Production inference & static-graph export benchmarks (96×96 PushT, CPU)
 
