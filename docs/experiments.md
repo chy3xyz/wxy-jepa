@@ -321,3 +321,27 @@ Controlled comparison via `scripts/bench_v21_pusht.py` on the exact same zero-le
 
 - **Zero-privilege breakthrough (`cnn_v21_eco`)**: adding `SIGReg (0.05)` + `QuasimetricMeaning` + `GoalValueHead` + `GMMActionHead` + `CausalTemporalPredictor` on top of `WXYTrainer` (`with_causal_self=True`) lifts `ρ_wxy` from `0.763 → 0.907`, `ρ_euc` from `0.120 → 0.798`, `ρ_form_gauge` from `0.298 → 0.744`, `guarded_sigma` / `guarded_form_gauge` from `0.467 → 0.800` (+0.333), and drives **`quasimetric` (`QuasimetricMeaning + 0.5·GoalValueHead`) to `0.867`** (mean **10.2 steps**, CPU **`P50 = 1.11 ms` / ~900 Hz**, exceeding privileged `oracle` CEM `0.811` without S4). Multimodal `proposal_guarded (GMM)` reaches **`0.700`** (`1.13 ms`), and `mppi_temporal` reaches **`0.333`** (vs `mppi = 0.000` on baseline).
 - **From-scratch `PatchViTBackbone` boundary & `.pt2` export**: `PatchViT` achieves the lowest `val_loss` (`0.0057`) and clean positive correlations (`ρ_wxy = 0.461`, `ρ_euc = 0.427`, `ρ_euc_gauge = 0.443`), and exports cleanly to `.pt2` (`9.58 MB`, `max_diff = 4.77e-07`, CPU `P50 = 4.36 ms` / `P99 = 5.19 ms`, `229.9 Hz`). However, 8×8 patch ViT trained from scratch on 320 episodes lacks fine 2px contact sensitivity for PushT closed-loop control (`0.033–0.067`) — reinforcing using CNN for small-data from-scratch training and `PretrainedTimmBackbone` (e.g., DINOv2) for real-world visual scenes.
+
+## 14. Official External Benchmark: `gym_pusht/PushT-v0` (Pymunk) + `lerobot/pusht`
+
+First external rigid-body benchmark using `scripts/bench_gym_pusht_official.py` under the exact Diffusion Policy / LeRobot evaluation protocol (`lerobot/pusht` 206 human demos, 25,650 frames; 50 online test episodes on `gym_pusht/PushT-v0`, seeds `1000..1049`, 300 steps/ep; `pixels_agent_pos` input with 2-frame RGB + CoordConv, 8-step absolute action chunk, `exec_steps=4`; `1.65M` from-scratch 4-layer CNN trained for 12,000 steps / ~32 epochs in `446s` on MPS; raw results in `results/bench_gym_pusht_official.json`):
+
+| Policy (all sharing the exact same `1.65M` WXY-JEPA backbone) | Mean Max Reward (IoU) ↑ | Success (`≥0.95`) ↑ | Succ `@0.85` ↑ | CPU P50 (ms) | CPU Freq |
+|---|---:|---:|---:|---:|---:|
+| `bc_gaussian` (unimodal Gaussian BC) | `0.083 ± 0.137` | `0.00` | `0.00` | `0.73` | `1377 Hz` |
+| **`gmm_direct`** (4-mode GMM argmax) | **`0.390 ± 0.324`** | **`0.10`** | **`0.14`** | **`0.72`** | **`1389 Hz`** |
+| `flow_direct` (Rectified Flow, 1 sample) | `0.279 ± 0.274` | `0.04` | `0.06` | `0.99` | `1013 Hz` |
+| **`wxy_flow_guarded`** (Flow 16 cands + WXY `pred`/Meaning/Value/QM guard) | **`0.319 ± 0.277`** (`+14.2%`) | `0.04` | `0.04` | `1.92` | **`520 Hz`** |
+| `wxy_gmm_guarded` (GMM 16 cands + WXY guard) | `0.176 ± 0.249` | `0.00` | `0.02` | `1.19` | `841 Hz` |
+
+**v3 upgrade (`ResNetSpatialBackbone` + `RandomCrop(84)` + EMA + top-2 low-temp in-manifold GMM sampling; `6.90M` params, 24,000 steps / ~64 epochs in `1565s` on MPS; `results/bench_gym_pusht_official_resnet.json`):**
+
+| Policy (all sharing the exact same `6.90M` `ResNetSpatial` WXY-JEPA) | Mean Max Reward (IoU) ↑ | Success (`≥0.95`) ↑ | Succ `@0.85` ↑ | CPU P50 (ms) | CPU Freq |
+|---|---:|---:|---:|---:|---:|
+| `bc_gaussian` (unimodal Gaussian BC) | `0.121 ± 0.175` | `0.00` | `0.00` | `2.76` | `363 Hz` |
+| `gmm_direct` (4-mode GMM argmax) | `0.455 ± 0.267` | `0.00` | `0.02` | `2.56` | `391 Hz` |
+| `flow_direct` (Rectified Flow, 1 sample) | `0.552 ± 0.292` | `0.08` | `0.18` | `3.12` | `320 Hz` |
+| **`wxy_gmm_guarded`** (top-2 in-manifold GMM 16 cands + WXY guard) | **`0.566 ± 0.283`** (`+24.6%` vs `gmm_direct`) | **`0.08`** | **`0.20`** (`10×`) | `3.25` | **`308 Hz`** |
+| `wxy_flow_guarded` (unconstrained Flow 16 cands + WXY guard) | `0.364 ± 0.259` | `0.00` | `0.02` | `4.35` | `230 Hz` |
+
+- **Key takeaways**: (1) Multimodal action heads crush unimodal Gaussian BC on human PushT demos (`0.566` vs `0.121`, **4.7×**); (2) upgrading to `ResNetSpatialBackbone` + `RandomCrop(84)` + EMA lifts `flow_direct` from `0.279 → 0.552` and `gmm_direct` from `0.390 → 0.455`; (3) fixing the OOD GMM sampling bug with top-2 low-temperature (`0.35·σ`) in-manifold candidates turns **`wxy_gmm_guarded` into the overall winner at `0.566` (`+24.6%` over `gmm_direct`, `Succ@0.85`: `2% → 20%`, CPU `308 Hz`)**; (4) conversely, unconstrained 16-sample Flow proposals contain high-variance outlier trajectories that `pred` can over-optimize (`0.552 → 0.364`), confirming a unified principle: **world-model guarding yields large gains when proposals are constrained to the in-distribution action manifold**. At `6.9M` params and 64 epochs (no ImageNet pretraining), WXY-JEPA approaches published 15M-param 300–500 epoch `LSTM-GMM` (`~0.67`) while running **30–100× faster on CPU** than `65M–260M` Diffusion Policy (`0.84–0.91`).

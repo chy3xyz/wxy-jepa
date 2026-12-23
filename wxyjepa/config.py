@@ -66,8 +66,8 @@ class ModelConfig:
             raise ValueError(f"metric 必须为 {VALID_METRICS} 之一，收到: {self.metric!r}")
         if self.proposal_head not in VALID_PROPOSAL_HEADS:
             raise ValueError(f"proposal_head 必须为 {VALID_PROPOSAL_HEADS} 之一，收到: {self.proposal_head!r}")
-        if not (self.backbone in ("cnn", "patch_vit") or self.backbone.startswith("timm:")):
-            raise ValueError(f"backbone 必须为 'cnn'/'patch_vit'/'timm:<name>'，收到: {self.backbone!r}")
+        if not (self.backbone in ("cnn", "resnet_spatial", "patch_vit") or self.backbone.startswith("timm:")):
+            raise ValueError(f"backbone 必须为 'cnn'/'resnet_spatial'/'patch_vit'/'timm:<name>'，收到: {self.backbone!r}")
         if self.cin <= 0 or self.obs <= 0 or self.a_dim <= 0:
             raise ValueError(f"cin/obs/a_dim 必须为正整数，收到: cin={self.cin}, obs={self.obs}, a_dim={self.a_dim}")
         if self.u_max <= 0:

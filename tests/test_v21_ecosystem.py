@@ -16,6 +16,8 @@ from wxyjepa import (
     PatchViTBackbone,
     PlanConfig,
     QuasimetricMeaning,
+    ResNetSpatialBackbone,
+    SpatialSoftmax,
     WXYAgent,
     WXYJEPA,
     WXYPlanner,
@@ -160,4 +162,40 @@ def test_v21_full_trainer_temporal_agent_and_vit_pt2_export():
             device="cpu",
         )
         assert max_diff < 1e-4
+
+
+def test_resnet_spatial_backbone_and_spatial_softmax():
+    """ResNetSpatialBackbone + SpatialSoftmax 坐标范围校验、模型集成与 Bundle 往返。"""
+    sm = SpatialSoftmax(temperature=0.5)
+    feat = torch.zeros(1, 2, 5, 5)
+    feat[0, 0, 0, 0] = 50.0  # top-left -> (-1, -1)
+    feat[0, 1, 4, 4] = 50.0  # bottom-right -> (+1, +1)
+    kp = sm(feat)
+    assert kp.shape == (1, 4)
+    assert torch.allclose(kp[0], torch.tensor([-1.0, 1.0, -1.0, 1.0]), atol=1e-4)
+
+    cfg = ModelConfig(
+        env="pusht",
+        cin=3,
+        obs=84,
+        a_dim=2,
+        backbone="resnet_spatial",
+        proposal_head="gmm",
+        with_value_head=True,
+    ).validate()
+    model = build_model_from_config(cfg)
+    assert isinstance(model.enc, ResNetSpatialBackbone)
+    x = torch.rand(2, 3, 84, 84)
+    z, tokens = model.enc.forward_tokens(x)
+    assert z.shape == (2, model.enc.out_dim) and torch.isfinite(z).all()
+    assert tokens.ndim == 3 and tokens.shape[0] == 2
+
+    with tempfile.TemporaryDirectory() as td:
+        save_bundle(td, model, model_cfg=cfg)
+        loaded, loaded_cfg, _, _ = load_bundle(td, device="cpu", strict=True)
+        assert loaded_cfg.backbone == "resnet_spatial"
+        assert isinstance(loaded.enc, ResNetSpatialBackbone)
+        with torch.no_grad():
+            assert torch.allclose(model.enc(x), loaded.enc(x), atol=1e-6)
+
 

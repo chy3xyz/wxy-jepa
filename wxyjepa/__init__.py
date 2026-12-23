@@ -1,7 +1,14 @@
 """WXY-JEPA: 三源合恰世界模型（物 / 象 / 义）生产级 SDK 与训练框架。"""
 
 from .agent import RuntimeSafetyGuard, WXYAgent
-from .backbones import PatchViTBackbone, PretrainedTimmBackbone, VisionBackbone, build_backbone
+from .backbones import (
+    PatchViTBackbone,
+    PretrainedTimmBackbone,
+    ResNetSpatialBackbone,
+    SpatialSoftmax,
+    VisionBackbone,
+    build_backbone,
+)
 from .bundle import BUNDLE_SCHEMA_VERSION, build_model_from_config, extract_model_config, load_bundle, save_bundle
 from .config import ModelConfig, PlanConfig, SafetyConfig, TrainConfig
 from .data import DomainAdapter, EnvironmentAdapter, EpisodeBuffer
@@ -44,6 +51,8 @@ __all__ = [
     "export_onnx",
     "benchmark_latency",
     "VisionBackbone",
+    "SpatialSoftmax",
+    "ResNetSpatialBackbone",
     "PatchViTBackbone",
     "PretrainedTimmBackbone",
     "build_backbone",

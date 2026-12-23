@@ -291,6 +291,96 @@ class PretrainedTimmBackbone(VisionBackbone):
         return z_pooled, tokens
 
 
+class _ResBlockGN(nn.Module):
+    """Residual block with GroupNorm (EMA & small-batch friendly, Diffusion Policy style)."""
+
+    def __init__(self, in_ch: int, out_ch: int, stride: int = 1, groups: int = 8):
+        super().__init__()
+        g = min(groups, out_ch)
+        self.conv1 = nn.Conv2d(in_ch, out_ch, 3, stride=stride, padding=1, bias=False)
+        self.gn1 = nn.GroupNorm(g, out_ch)
+        self.conv2 = nn.Conv2d(out_ch, out_ch, 3, stride=1, padding=1, bias=False)
+        self.gn2 = nn.GroupNorm(g, out_ch)
+        self.act = nn.SiLU(inplace=True)
+        if stride != 1 or in_ch != out_ch:
+            self.skip = nn.Sequential(
+                nn.Conv2d(in_ch, out_ch, 1, stride=stride, bias=False),
+                nn.GroupNorm(g, out_ch),
+            )
+        else:
+            self.skip = nn.Identity()
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = self.act(self.gn1(self.conv1(x)))
+        h = self.gn2(self.conv2(h))
+        return self.act(h + self.skip(x))
+
+
+class SpatialSoftmax(nn.Module):
+    """Maps a (B, C, H, W) feature map to C exact 2D keypoint coordinates (B, 2*C) in [-1, 1]."""
+
+    def __init__(self, temperature: float = 1.0):
+        super().__init__()
+        self.temperature = float(temperature)
+
+    def forward(self, feat: torch.Tensor) -> torch.Tensor:
+        b, c, h, w = feat.shape
+        device, dtype = feat.device, feat.dtype
+        pos_y = torch.linspace(-1.0, 1.0, h, device=device, dtype=dtype)
+        pos_x = torch.linspace(-1.0, 1.0, w, device=device, dtype=dtype)
+        yy, xx = torch.meshgrid(pos_y, pos_x, indexing="ij")
+        attn = F.softmax(feat.reshape(b, c, h * w) / self.temperature, dim=-1)
+        exp_x = (attn * xx.reshape(1, 1, h * w)).sum(dim=-1)
+        exp_y = (attn * yy.reshape(1, 1, h * w)).sum(dim=-1)
+        return torch.cat([exp_x, exp_y], dim=-1)
+
+
+class ResNetSpatialBackbone(VisionBackbone):
+    """GroupNorm ResNet + SpatialSoftmax visual encoder (preserves sub-pixel 2D object/contact poses)."""
+
+    def __init__(
+        self,
+        cin: int = 3,
+        obs: int = 96,
+        out_dim: int = D,
+        base_ch: int = 32,
+        num_kp: int = 32,
+    ):
+        c1, c2, c3, c4 = base_ch, base_ch * 2, base_ch * 4, base_ch * 8
+        super().__init__(out_dim=out_dim, token_dim=c4)
+        self.cin = int(cin)
+        self.obs = int(obs)
+        self.stem = nn.Sequential(
+            nn.Conv2d(cin, c1, kernel_size=3, stride=2, padding=1, bias=False),
+            nn.GroupNorm(min(8, c1), c1),
+            nn.SiLU(inplace=True),
+        )
+        self.layer1 = nn.Sequential(_ResBlockGN(c1, c1, stride=1), _ResBlockGN(c1, c1, stride=1))
+        self.layer2 = nn.Sequential(_ResBlockGN(c1, c2, stride=2), _ResBlockGN(c2, c2, stride=1))
+        self.layer3 = nn.Sequential(_ResBlockGN(c2, c3, stride=2), _ResBlockGN(c3, c3, stride=1))
+        self.layer4 = nn.Sequential(_ResBlockGN(c3, c4, stride=2), _ResBlockGN(c4, c4, stride=1))
+        self.kp_conv = nn.Conv2d(c4, num_kp, kernel_size=1)
+        self.spatial_softmax = SpatialSoftmax()
+        self.proj = nn.Sequential(
+            nn.Linear(num_kp * 2 + c4, 256),
+            nn.LayerNorm(256),
+            nn.SiLU(inplace=True),
+            nn.Linear(256, out_dim),
+        )
+
+    def forward_tokens(self, x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+        h = self.stem(x)
+        h = self.layer1(h)
+        h = self.layer2(h)
+        h = self.layer3(h)
+        h = self.layer4(h)  # (B, c4, H/16, W/16)
+        kp = self.spatial_softmax(self.kp_conv(h))
+        gap = h.mean(dim=(-2, -1))
+        z = self.proj(torch.cat([kp, gap], dim=-1))
+        tokens = h.flatten(2).transpose(1, 2)
+        return z, tokens
+
+
 def build_backbone(
     name: str,
     *,
@@ -303,6 +393,7 @@ def build_backbone(
 
     Supported `name` values:
       - `"cnn"`: returns the default `wxyjepa.model.Encoder(d=out_dim, cin=cin, obs=obs)`.
+      - `"resnet_spatial"`: returns `ResNetSpatialBackbone(cin=cin, obs=obs, out_dim=out_dim, **kwargs)`.
       - `"patch_vit"`: returns `PatchViTBackbone(cin=cin, obs=obs, out_dim=out_dim, **kwargs)`.
       - `"timm:<model_name>"`: returns `PretrainedTimmBackbone(model_name, cin=cin, out_dim=out_dim, **kwargs)`.
     """
@@ -310,6 +401,8 @@ def build_backbone(
         if kwargs:
             raise TypeError(f"Unexpected keyword arguments for 'cnn' backbone: {sorted(kwargs)}")
         return Encoder(d=out_dim, cin=cin, obs=obs)
+    if name == "resnet_spatial":
+        return ResNetSpatialBackbone(cin=cin, obs=obs, out_dim=out_dim, **kwargs)
     if name == "patch_vit":
         return PatchViTBackbone(cin=cin, obs=obs, out_dim=out_dim, **kwargs)
     if name.startswith("timm:"):
@@ -318,5 +411,5 @@ def build_backbone(
             raise ValueError("Expected timm model name after 'timm:' prefix.")
         return PretrainedTimmBackbone(model_name=model_name, cin=cin, out_dim=out_dim, **kwargs)
     raise ValueError(
-        f"Unknown backbone '{name}'. Expected 'cnn', 'patch_vit', or 'timm:<model_name>'."
+        f"Unknown backbone '{name}'. Expected 'cnn', 'resnet_spatial', 'patch_vit', or 'timm:<model_name>'."
     )
