@@ -102,6 +102,8 @@ class WXYAgent:
         self.guard = RuntimeSafetyGuard(self.plan_cfg.safety, fallback_fn=fallback_fn)
         self._prev_do: int = N_DO
         self._prev_action: np.ndarray = np.zeros(self.model_cfg.a_dim, dtype=np.float32)
+        self._s_hist: List[torch.Tensor] = []
+        self._a_hist: List[torch.Tensor] = []
         self._latencies_ms: List[float] = []
         self._abstain_count: int = 0
         self._step_count: int = 0
@@ -125,9 +127,11 @@ class WXYAgent:
         )
 
     def reset(self) -> None:
-        """新 episode 开始时重置前驱动作状态。"""
+        """新 episode 开始时重置前驱动作状态与时序历史缓存。"""
         self._prev_do = N_DO
         self._prev_action = np.zeros(self.model_cfg.a_dim, dtype=np.float32)
+        self._s_hist.clear()
+        self._a_hist.clear()
 
     @torch.no_grad()
     def act(
@@ -155,6 +159,12 @@ class WXYAgent:
                 chosen_do=0,
             )
 
+        s_hist: Optional[torch.Tensor] = None
+        a_hist: Optional[torch.Tensor] = None
+        if self.model.temporal_pred is not None and self._s_hist and self._a_hist:
+            s_hist = torch.stack(self._s_hist, dim=0).unsqueeze(0)
+            a_hist = torch.stack(self._a_hist, dim=0).unsqueeze(0)
+
         res = self.planner.plan_step(
             obs,
             goal_obs,
@@ -164,6 +174,8 @@ class WXYAgent:
             prev_do=self._prev_do,
             prev_action=self._prev_action,
             compute_uncertainty=self.guard.cfg.enabled,
+            s_hist=s_hist,
+            a_hist=a_hist,
         )
         guarded = self.guard.apply(res)
         self._latencies_ms.append(guarded.latency_ms)
@@ -173,6 +185,19 @@ class WXYAgent:
             self._prev_action = guarded.action.copy()
             if guarded.chosen_do is not None:
                 self._prev_do = guarded.chosen_do
+        if self.model.temporal_pred is not None:
+            o = obs.to(self.device, dtype=torch.float32)
+            if o.ndim == 3:
+                o = o.unsqueeze(0)
+            s_cur = self.model.enc(o)[0].detach()
+            a_cur = torch.as_tensor(guarded.action, dtype=torch.float32, device=self.device)
+            self._s_hist.append(s_cur)
+            self._a_hist.append(a_cur)
+            max_ctx = int(getattr(self.model.temporal_pred, "max_ctx", 8))
+            if len(self._s_hist) > max_ctx:
+                self._s_hist = self._s_hist[-max_ctx:]
+            if len(self._a_hist) > max_ctx:
+                self._a_hist = self._a_hist[-max_ctx:]
         return guarded
 
     def stats(self) -> Dict[str, float]:

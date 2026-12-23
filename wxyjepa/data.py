@@ -197,6 +197,73 @@ class EpisodeBuffer:
             s_goal=self.s_goal[idx].to(device),
         )
 
+    def batch_seq(
+        self,
+        bs: int,
+        seq_len: int,
+        rng: np.random.Generator,
+        device: torch.device,
+    ) -> Dict[str, torch.Tensor]:
+        """在单条 episode 内部安全采样 `bs` 段长度为 `seq_len` 的连续子序列（绝不跨 episode 边界）。
+
+        若部分 episode 短于 `seq_len`，优先从长度 >= `seq_len` 的 episode 采样；
+        若所有 episode 均短于 `seq_len`，则在末尾重复最后一帧以优雅兼容微型测试缓冲区。
+        """
+        if bs <= 0 or seq_len <= 0:
+            raise ValueError(f"bs 和 seq_len 必须为正整数，收到: bs={bs}, seq_len={seq_len}")
+        if self.n <= 0:
+            raise ValueError("EpisodeBuffer 为空，无法采样序列")
+
+        episodes = [(e * self.ep_len, (e + 1) * self.ep_len) for e in range(self.n_episodes)]
+        if self.n > self.n_episodes * self.ep_len:
+            episodes.append((self.n_episodes * self.ep_len, self.n))
+
+        eligible = [(st, en) for (st, en) in episodes if (en - st) >= seq_len]
+        idx_np = np.empty((bs, seq_len), dtype=np.int64)
+        done_np = np.zeros((bs, seq_len), dtype=np.float32)
+
+        if eligible:
+            ep_choices = rng.integers(0, len(eligible), size=bs)
+            for i, ep_i in enumerate(ep_choices):
+                st, en = eligible[int(ep_i)]
+                t0 = int(rng.integers(st, en - seq_len + 1))
+                seq_idx = np.arange(t0, t0 + seq_len, dtype=np.int64)
+                idx_np[i] = seq_idx
+                done_np[i] = (seq_idx == (en - 1)).astype(np.float32)
+        else:
+            ep_choices = rng.integers(0, len(episodes), size=bs)
+            for i, ep_i in enumerate(ep_choices):
+                st, en = episodes[int(ep_i)]
+                last = en - 1
+                seq_idx = np.minimum(st + np.arange(seq_len, dtype=np.int64), last)
+                idx_np[i] = seq_idx
+                done_np[i] = (seq_idx == last).astype(np.float32)
+
+        idx_t = torch.as_tensor(idx_np, dtype=torch.long)
+        flat_idx = idx_t.reshape(-1)
+        th_flat = self.theta[flat_idx].numpy()
+        o_flat = self.domain.obs_of(self.s[flat_idx].numpy(), th_flat)
+        o2_flat = self.domain.obs_of(self.s2[flat_idx].numpy(), th_flat)
+
+        c, h, w = o_flat.shape[1:]
+        o = o_flat.view(bs, seq_len, c, h, w).to(device)
+        o2 = o2_flat.view(bs, seq_len, c, h, w).to(device)
+
+        ep_first_idx = idx_t[:, 0]
+        og = self.domain.obs_of(
+            self.s_goal[ep_first_idx].numpy(),
+            self.theta[ep_first_idx].numpy(),
+        ).to(device)
+
+        return dict(
+            o=o,
+            a=self.a[idx_t].to(device),
+            o2=o2,
+            g=self.goal[idx_t].to(device),
+            og=og,
+            done=torch.as_tensor(done_np, dtype=torch.float32, device=device),
+        )
+
     def save_npz(self, path: str) -> None:
         np.savez_compressed(
             path,

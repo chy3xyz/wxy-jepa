@@ -11,6 +11,7 @@ VALID_PLAN_MODES = (
     "wxy",
     "mppi",
     "mppi_roll",
+    "mppi_temporal",
     "symbolic",
     "guarded",
     "guarded_sigma",
@@ -24,8 +25,11 @@ VALID_PLAN_MODES = (
     "cont_sigma",
     "greedy_wxy",
     "greedy_form_gauge",
+    "quasimetric",
+    "proposal_guarded",
     "direct",
 )
+VALID_PROPOSAL_HEADS = ("none", "gmm", "flow")
 
 
 @dataclass
@@ -40,6 +44,7 @@ class ModelConfig:
     n_do: int = 33
     clip_metric: bool = True
     metric: str = "learned"
+    backbone: str = "cnn"
     with_intent: bool = False
     with_cont_act: bool = False
     with_roll: bool = False
@@ -47,6 +52,10 @@ class ModelConfig:
     roll_chunk: int = 4
     n_ens: int = 1
     with_causal_self: bool = False
+    with_temporal: bool = False
+    with_quasimetric: bool = False
+    with_value_head: bool = False
+    proposal_head: str = "none"
     use_contact_cost: bool = False
     contact_w: float = 0.5
     no_priv_goal: bool = False
@@ -55,6 +64,10 @@ class ModelConfig:
     def validate(self) -> "ModelConfig":
         if self.metric not in VALID_METRICS:
             raise ValueError(f"metric 必须为 {VALID_METRICS} 之一，收到: {self.metric!r}")
+        if self.proposal_head not in VALID_PROPOSAL_HEADS:
+            raise ValueError(f"proposal_head 必须为 {VALID_PROPOSAL_HEADS} 之一，收到: {self.proposal_head!r}")
+        if not (self.backbone in ("cnn", "patch_vit") or self.backbone.startswith("timm:")):
+            raise ValueError(f"backbone 必须为 'cnn'/'patch_vit'/'timm:<name>'，收到: {self.backbone!r}")
         if self.cin <= 0 or self.obs <= 0 or self.a_dim <= 0:
             raise ValueError(f"cin/obs/a_dim 必须为正整数，收到: cin={self.cin}, obs={self.obs}, a_dim={self.a_dim}")
         if self.u_max <= 0:

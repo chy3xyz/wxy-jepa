@@ -376,12 +376,21 @@ class ContactHead(nn.Module):
 class WXYJEPA(nn.Module):
     def __init__(self, clip_metric=True, cin=2, obs=32, a_dim=2, with_intent=False,
                  with_roll=False, roll_k=4, roll_chunk=4, metric="learned", n_ens=1,
-                 with_causal_self=False, with_cont_act=False):
+                 with_causal_self=False, with_cont_act=False,
+                 backbone="cnn", with_temporal=False, with_quasimetric=False,
+                 with_value_head=False, proposal_head="none"):
         self.cin, self.obs, self.a_dim = cin, obs, int(a_dim)
         self.n_ens = int(n_ens)
+        self.backbone_name = str(backbone)
+        self.proposal_head_name = str(proposal_head)
         super().__init__()
-        self.enc = Encoder(cin=cin, obs=obs)
-        self.enc_t = Encoder(cin=cin, obs=obs)
+        if self.backbone_name == "cnn":
+            self.enc = Encoder(cin=cin, obs=obs)
+            self.enc_t = Encoder(cin=cin, obs=obs)
+        else:
+            from .backbones import build_backbone  # circular-dep avoidance (backbones imports Encoder)
+            self.enc = build_backbone(self.backbone_name, cin=cin, obs=obs, out_dim=D)
+            self.enc_t = build_backbone(self.backbone_name, cin=cin, obs=obs, out_dim=D)
         self.enc_t.load_state_dict(self.enc.state_dict())
         for p in self.enc_t.parameters():
             p.requires_grad_(False)
@@ -431,6 +440,30 @@ class WXYJEPA(nn.Module):
         else:
             self.roll = None
             self.policy = None
+        # v2.1 JEPA 生态扩展组件（默认全部关闭，100% 兼容旧 checkpoint）
+        if with_temporal:
+            from .temporal import CausalTemporalPredictor
+            self.temporal_pred = CausalTemporalPredictor(z_dim=D, a_dim=self.a_dim)
+        else:
+            self.temporal_pred = None
+        if with_quasimetric:
+            from .quasimetric import QuasimetricMeaning
+            self.quasimetric = QuasimetricMeaning(z_dim=D)
+        else:
+            self.quasimetric = None
+        if with_value_head:
+            from .quasimetric import GoalValueHead
+            self.value_head = GoalValueHead(z_dim=D)
+        else:
+            self.value_head = None
+        if self.proposal_head_name == "gmm":
+            from .proposals import GMMActionHead
+            self.proposal = GMMActionHead(z_dim=D, a_dim=self.a_dim)
+        elif self.proposal_head_name == "flow":
+            from .proposals import FlowMatchingActionHead
+            self.proposal = FlowMatchingActionHead(z_dim=D, a_dim=self.a_dim)
+        else:
+            self.proposal = None
         # 规划期属性持久化到 checkpoint（strict=False 兼容旧 ckpt）
         self.register_buffer("_use_contact_cost", torch.tensor(0, dtype=torch.uint8))
         self.register_buffer("_contact_w", torch.tensor(0.5, dtype=torch.float32))

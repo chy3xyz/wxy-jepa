@@ -308,3 +308,16 @@ Measured on `model_v16_pusht_ms_cont_s0.pt` (Apple M5 Max CPU, 30 eval episodes 
 
 - **Closed-loop `WXYAgent` + `RuntimeSafetyGuard`**: `cont_sigma = 1.000` (5.1 steps, P50 `2.77 ms` / ~360 Hz), `guarded_sigma_roll = 0.967` (8.3 steps, P50 `4.02 ms` / ~248 Hz), `mppi = 0.733` (P50 `4.56 ms`), `mppi_roll = 0.667` (P50 `6.73 ms`).
 - **Static-graph `ExportedProgram` (`.pt2`, `WXYStepModule`, 25 candidates)**: `5.90 MB`, exact numerical parity (`max_diff = 0.00e+00`), Eager P50 `1.83 ms` / P99 `6.48 ms` (`444.8 Hz`) vs `.pt2` P50 `2.01 ms` / **P99 `2.58 ms`** (−60% tail latency, **`479.7 Hz`**).
+
+## 13. JEPA Ecosystem Modules Benchmark via `WXYTrainer` (v2.1.0, 96×96 PushT zero-privilege)
+
+Controlled comparison via `scripts/bench_v21_pusht.py` on the exact same zero-leak 80/20 PushT split (`400 eps`, MPS `s1=1000 / s2=600 / s3=450`, `with_causal_self=True`, CPU 30-ep closed-loop eval, no S4 fine-tuning; raw results in `results/bench_v21_pusht_cs.json`):
+
+| Group (`no_priv_state=True, causal_self=True`) | Params | Train | `val_loss` | `ρ_wxy` | `ρ_euc` | `ρ_fg` | `ρ_qm` | `ρ_val` | `g_sigma` | `g_fg` | **`quasimetric`** | `prop_g` (GMM) | `mppi` | `mppi_tmp` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `cnn_baseline` (CNN + `slow_feat=0.10`) | 1.25M | 105.5s | 0.0092 | 0.763 | 0.120 | 0.298 | — | — | 0.467 | 0.467 | — | — | 0.000 | — |
+| **`cnn_v21_eco`** (+ `sigreg=0.05` + Temporal + Quasimetric + Value + GMM) | 1.87M | 181.6s | 0.0083 | **0.907** | **0.798** | **0.744** | **0.588** | **0.542** | **0.800** (`1.09ms`) | **0.800** (`1.12ms`) | **0.867** (`10.2` steps, `1.11ms`) | **0.700** (`1.13ms`) | **0.267** | **0.333** |
+| `vit_v21_eco` (`PatchViT` + `sigreg=0.05` + eco heads) | 2.22M | 227.5s | **0.0057** | 0.461 | 0.427 | 0.197 | 0.012 | 0.335 | 0.033 | 0.067 | 0.000 | 0.033 | 0.033 | 0.033 |
+
+- **Zero-privilege breakthrough (`cnn_v21_eco`)**: adding `SIGReg (0.05)` + `QuasimetricMeaning` + `GoalValueHead` + `GMMActionHead` + `CausalTemporalPredictor` on top of `WXYTrainer` (`with_causal_self=True`) lifts `ρ_wxy` from `0.763 → 0.907`, `ρ_euc` from `0.120 → 0.798`, `ρ_form_gauge` from `0.298 → 0.744`, `guarded_sigma` / `guarded_form_gauge` from `0.467 → 0.800` (+0.333), and drives **`quasimetric` (`QuasimetricMeaning + 0.5·GoalValueHead`) to `0.867`** (mean **10.2 steps**, CPU **`P50 = 1.11 ms` / ~900 Hz**, exceeding privileged `oracle` CEM `0.811` without S4). Multimodal `proposal_guarded (GMM)` reaches **`0.700`** (`1.13 ms`), and `mppi_temporal` reaches **`0.333`** (vs `mppi = 0.000` on baseline).
+- **From-scratch `PatchViTBackbone` boundary & `.pt2` export**: `PatchViT` achieves the lowest `val_loss` (`0.0057`) and clean positive correlations (`ρ_wxy = 0.461`, `ρ_euc = 0.427`, `ρ_euc_gauge = 0.443`), and exports cleanly to `.pt2` (`9.58 MB`, `max_diff = 4.77e-07`, CPU `P50 = 4.36 ms` / `P99 = 5.19 ms`, `229.9 Hz`). However, 8×8 patch ViT trained from scratch on 320 episodes lacks fine 2px contact sensitivity for PushT closed-loop control (`0.033–0.067`) — reinforcing using CNN for small-data from-scratch training and `PretrainedTimmBackbone` (e.g., DINOv2) for real-world visual scenes.

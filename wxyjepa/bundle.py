@@ -34,9 +34,9 @@ def extract_model_config(
 ) -> ModelConfig:
     """从已有 WXYJEPA 实例自动反推 ModelConfig。"""
     if cin is None:
-        cin = int(m.enc.net[0][0].in_channels)
+        cin = int(getattr(m, "cin", 2))
     if obs is None:
-        obs = 96 if int(m.dec.k) == 6 else 32
+        obs = int(getattr(m, "obs", 96 if int(m.dec.k) == 6 else 32))
     return ModelConfig(
         env=env,
         cin=cin,
@@ -46,6 +46,7 @@ def extract_model_config(
         n_do=int(n_do),
         clip_metric=bool(m.meaning.clip),
         metric=str(getattr(m.meaning, "metric", "learned")),
+        backbone=str(getattr(m, "backbone_name", "cnn")),
         with_intent=getattr(m, "intent", None) is not None,
         with_cont_act=getattr(m, "cont_act", None) is not None,
         with_roll=getattr(m, "roll", None) is not None,
@@ -53,6 +54,10 @@ def extract_model_config(
         roll_chunk=int(m.policy.chunk) if getattr(m, "policy", None) is not None else 4,
         n_ens=1 + (len(m.pred_ens) if getattr(m, "pred_ens", None) is not None else 0),
         with_causal_self=getattr(m, "act_idm", None) is not None,
+        with_temporal=getattr(m, "temporal_pred", None) is not None,
+        with_quasimetric=getattr(m, "quasimetric", None) is not None,
+        with_value_head=getattr(m, "value_head", None) is not None,
+        proposal_head=str(getattr(m, "proposal_head_name", "none")),
         use_contact_cost=bool(m.use_contact_cost),
         contact_w=float(m.contact_w),
         no_priv_goal=bool(m.no_priv_goal),
@@ -76,6 +81,11 @@ def build_model_from_config(cfg: ModelConfig) -> WXYJEPA:
         n_ens=cfg.n_ens,
         with_causal_self=cfg.with_causal_self,
         with_cont_act=cfg.with_cont_act,
+        backbone=cfg.backbone,
+        with_temporal=cfg.with_temporal,
+        with_quasimetric=cfg.with_quasimetric,
+        with_value_head=cfg.with_value_head,
+        proposal_head=cfg.proposal_head,
     )
     m.use_contact_cost = cfg.use_contact_cost
     m.contact_w = cfg.contact_w

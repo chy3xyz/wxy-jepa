@@ -1,0 +1,165 @@
+{
+  "args": {
+    "device": "mps",
+    "episodes": 400,
+    "s1": 1000,
+    "s2": 600,
+    "s3": 450,
+    "bs": 64,
+    "eval_eps": 30,
+    "seed": 0,
+    "out": "results/bench_v21_pusht_cs.json"
+  },
+  "groups": {
+    "cnn_baseline": {
+      "params_m": 1.249,
+      "train_s": 105.5,
+      "skipped_nan": 0,
+      "val_loss": 0.0092,
+      "final_losses": {
+        "s1": 0.2792,
+        "s2": 0.0158,
+        "s3": 0.6513,
+        "s4": null
+      },
+      "ranking": {
+        "rho_wxy": 0.7632,
+        "rho_euc": 0.1201,
+        "rho_euc_gauge": 0.0389,
+        "rho_form_gauge": 0.2981
+      },
+      "plan": {
+        "guarded_sigma": {
+          "success": 0.4666666666666667,
+          "mean_steps": 24.333333333333332,
+          "p50_ms": 1.0045829985756427
+        },
+        "guarded_form_gauge": {
+          "success": 0.4666666666666667,
+          "mean_steps": 24.1,
+          "p50_ms": 0.9347079903818667
+        },
+        "mppi": {
+          "success": 0.0,
+          "mean_steps": 40.0,
+          "p50_ms": 1.8555830174591392
+        }
+      },
+      "pt2_export": null
+    },
+    "cnn_v21_eco": {
+      "params_m": 1.874,
+      "train_s": 181.6,
+      "skipped_nan": 0,
+      "val_loss": 0.0083,
+      "final_losses": {
+        "s1": 0.375,
+        "s2": 0.0219,
+        "s3": -1.759,
+        "s4": null
+      },
+      "ranking": {
+        "rho_wxy": 0.9067,
+        "rho_euc": 0.7982,
+        "rho_euc_gauge": 0.6468,
+        "rho_form_gauge": 0.744,
+        "rho_quasimetric": 0.588,
+        "rho_value": 0.5423
+      },
+      "plan": {
+        "guarded_sigma": {
+          "success": 0.8,
+          "mean_steps": 13.0,
+          "p50_ms": 1.0903544898610562
+        },
+        "guarded_form_gauge": {
+          "success": 0.8,
+          "mean_steps": 12.9,
+          "p50_ms": 1.1226669885218143
+        },
+        "quasimetric": {
+          "success": 0.8666666666666667,
+          "mean_steps": 10.2,
+          "p50_ms": 1.1107499885838479
+        },
+        "proposal_guarded": {
+          "success": 0.7,
+          "mean_steps": 15.933333333333334,
+          "p50_ms": 1.1317504977341741
+        },
+        "mppi": {
+          "success": 0.26666666666666666,
+          "mean_steps": 31.5,
+          "p50_ms": 2.231708000181243
+        },
+        "mppi_temporal": {
+          "success": 0.3333333333333333,
+          "mean_steps": 30.066666666666666,
+          "p50_ms": 11.41952098987531
+        }
+      },
+      "pt2_export": null
+    },
+    "vit_v21_eco": {
+      "params_m": 2.215,
+      "train_s": 227.5,
+      "skipped_nan": 0,
+      "val_loss": 0.0057,
+      "final_losses": {
+        "s1": 0.4269,
+        "s2": 0.014,
+        "s3": -1.8845,
+        "s4": null
+      },
+      "ranking": {
+        "rho_wxy": 0.4614,
+        "rho_euc": 0.4269,
+        "rho_euc_gauge": 0.443,
+        "rho_form_gauge": 0.1971,
+        "rho_quasimetric": 0.012,
+        "rho_value": 0.3346
+      },
+      "plan": {
+        "guarded_sigma": {
+          "success": 0.03333333333333333,
+          "mean_steps": 38.86666666666667,
+          "p50_ms": 2.4369585007661954
+        },
+        "guarded_form_gauge": {
+          "success": 0.06666666666666667,
+          "mean_steps": 38.266666666666666,
+          "p50_ms": 2.40545799897518
+        },
+        "quasimetric": {
+          "success": 0.0,
+          "mean_steps": 40.0,
+          "p50_ms": 2.6658119895728305
+        },
+        "proposal_guarded": {
+          "success": 0.03333333333333333,
+          "mean_steps": 38.9,
+          "p50_ms": 2.851583994925022
+        },
+        "mppi": {
+          "success": 0.03333333333333333,
+          "mean_steps": 39.6,
+          "p50_ms": 4.055271012475714
+        },
+        "mppi_temporal": {
+          "success": 0.03333333333333333,
+          "mean_steps": 39.3,
+          "p50_ms": 14.425499975914136
+        }
+      },
+      "pt2_export": {
+        "size_mb": 9.58,
+        "max_diff": 4.76837158203125e-07,
+        "mean_ms": 4.350027768911484,
+        "p50_ms": 4.360083505162038,
+        "p95_ms": 4.9386812606826425,
+        "p99_ms": 5.189646267099306,
+        "hz": 229.8835899730893
+      }
+    }
+  }
+}

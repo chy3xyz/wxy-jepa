@@ -4,6 +4,30 @@ All notable changes to WXY-JEPA are documented here. The project is a
 research prototype; version numbers track the experimental milestones in
 [`docs/experiments.md`](docs/experiments.md).
 
+## [2.1.0] — 2026-12-23
+
+JEPA ecosystem upgrades: pluggable ViT/timm vision backbones, causal temporal predictor with VICReg/SIGReg, asymmetric quasimetric + TD-MPC2 value head, multimodal action proposal heads, and `.pt2` static-graph export support.
+
+### Added
+- **Pluggable vision backbones (`wxyjepa/backbones.py`)**: `VisionBackbone` interface, lightweight `PatchViTBackbone`, `PretrainedTimmBackbone` (lazy `timm` import), and `build_backbone()` factory integrated into `WXYJEPA` and `ModelConfig` (`backbone="cnn" | "patch_vit" | "timm:*"`).
+- **Causal temporal predictor & anti-collapse regularizers (`wxyjepa/temporal.py`)**: `CausalTemporalPredictor` (causal Transformer over `(z_t, a_t)` sequences) plus `vicreg_loss()` and `sigreg_isotropic_loss()` (LeJEPA-style isotropic Gaussian regularization).
+- **Asymmetric quasimetric & long-horizon value head (`wxyjepa/quasimetric.py`)**: IQE-style `QuasimetricMeaning` (reflexive, non-negative, triangle-inequality-preserving directed distance) and TD-MPC2-style `GoalValueHead` (`V(z, z_g) >= 0` with Bellman Huber TD loss), wired into `WXYPlanner` as `quasimetric` (`QuasimetricMeaning + 0.5·GoalValueHead`) mode.
+- **Multimodal action proposal heads (`wxyjepa/proposals.py`)**: `FlowMatchingActionHead` (conditional flow matching ODE sampler) and `GMMActionHead` (Gaussian mixture NLL policy), wired into `WXYPlanner` as `proposal_guarded` mode for multi-modal candidate proposals guarded by the geometric / quasimetric cost.
+- **Temporal context in planning (`WXYPlanner._mppi` / `WXYAgent`)**: `mppi_temporal` mode rolls out `CausalTemporalPredictor` over a bounded `max_ctx` sliding history maintained by `WXYAgent` (cleared on `reset()`); `_mppi` also adds `0.5·value_head` terminal cost and proposal warm-start.
+- **Trainer integration (`WXYTrainer`)**: `fit_all()` runs S1/S2/S3 with optional `dec_w`, `vicreg_w`, `sigreg_w`, `slow_feat_w`, and `causal_self` (foreground/frame-difference weighted reconstruction, `act_idm` inverse dynamics, counterfactual action contrast, and scalar single-step progress alignment ported from `train.py`); S2 trains `temporal_pred`, S3 trains `quasimetric` / `value_head` (EMA target) / `proposal`. `EpisodeBuffer.batch_seq()` samples episode-bounded sub-sequences.
+- **Static-graph `.pt2` export upgrades (`wxyjepa/export.py`)**: added `use_quasimetric` (with automatic `GoalValueHead` cost fusion) to `WXYStepModule`, `export_program()`, and `export_onnx()`, verified on both CNN and `PatchViTBackbone` (`max_diff < 1e-4`).
+- **Packaging & optional extras (`pyproject.toml`)**: bumped version to `2.1.0` and added `vision`, `gym`, `onnx`, and `all` optional dependency groups.
+- **Benchmark script (`scripts/bench_v21_pusht.py`)**: reproducible 96×96 PushT zero-leak three-group comparison (CNN baseline vs CNN+eco vs PatchViT+eco), raw results in `results/bench_v21_pusht_cs.json`.
+
+### Fixed
+- **Closed-loop evaluation goal rendering**: the benchmark's closed loop reused the reset-time `goal_obs` at every step; it now refreshes `goal_obs` from each `step()` output, matching `train.py`'s per-step goal rendering.
+- **Planner action table scale**: `WXYPlanner`'s default `a_dim=2` action table is now scaled by `u_max / env.U_MAX`, so PushT (`u_max=0.12`) no longer uses push-domain (`0.08`) discrete actions.
+
+### Findings
+- **Zero-privilege slow_feat sweet spot (`--slow_feat 0.10`)**: on 96×96 PushT zero-privilege (3 seeds), `slow_feat=0.10` achieves `guarded_form_gauge = 0.806 ± 0.110`, surpassing both the `0.0` baseline and the over-regularized `0.2` setting.
+- **JEPA ecosystem modules via `WXYTrainer` (96×96 PushT, zero-privilege, `causal_self=True`, 400 eps, 3 groups; see `docs/experiments.md` §13)**: `cnn_v21_eco` lifts `guarded_form_gauge` from `0.467` (CNN baseline) to `0.800`, `ρ_euc` from `0.120` to `0.798`, and `quasimetric` planning reaches `0.867` (mean 10.2 steps, CPU `P50 = 1.11 ms`); `proposal_guarded` (GMM) reaches `0.700`. `vit_v21_eco` (from-scratch `PatchViTBackbone`) gets the lowest `val_loss` (`0.0057`) but weak closed-loop success (`0.033–0.067`), indicating `PretrainedTimmBackbone` should be used for real-world visual scenes instead of from-scratch ViT on small data.
+
+
 ## [2.0.0] — 2026-12-23
 
 Production-ready Phase 1 engineering foundation: modular SDK, self-describing Checkpoint Bundle, online RuntimeSafetyGuard, and zero-leak train/val/test splitting.
