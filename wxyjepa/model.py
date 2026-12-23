@@ -58,20 +58,32 @@ class Decoder(nn.Module):
 
 
 class Predictor(nn.Module):
-    """残差式动力学：s' = s + 0.5·g(s, 20a)。
+    """残差式动力学：s' = s + 0.5·g(s, action_scale·a)。
 
     恒等映射是默认解（低速转移本就接近驻留），网络只需建模"改变量"，
     这样动作通道的信噪比高得多，规划时 CEM/MPPI 才有可用的梯度。
+    默认 action_scale=20.0 兼容内建域 u_max=0.08；归一化动作 [-1, 1] 应设为 1.0。
     """
 
-    def __init__(self, d=D, a_dim=2):
+    def __init__(self, d=D, a_dim=2, action_scale=20.0, hidden=192, use_norm=False):
         super().__init__()
         self.a_dim = int(a_dim)
-        self.net = nn.Sequential(nn.Linear(d + self.a_dim, 192), nn.SiLU(),
-                                 nn.Linear(192, 192), nn.SiLU(), nn.Linear(192, d))
+        self.action_scale = float(action_scale)
+        if use_norm:
+            self.net = nn.Sequential(
+                nn.Linear(d + self.a_dim, hidden), nn.LayerNorm(hidden), nn.SiLU(),
+                nn.Linear(hidden, hidden), nn.LayerNorm(hidden), nn.SiLU(),
+                nn.Linear(hidden, d),
+            )
+        else:
+            self.net = nn.Sequential(
+                nn.Linear(d + self.a_dim, hidden), nn.SiLU(),
+                nn.Linear(hidden, hidden), nn.SiLU(),
+                nn.Linear(hidden, d),
+            )
 
     def forward(self, s, a):
-        return s + 0.5 * self.net(torch.cat([s, a * 20.0], -1))
+        return s + 0.5 * self.net(torch.cat([s, a * self.action_scale], -1))
 
 
 class FSQ(nn.Module):
@@ -378,90 +390,105 @@ class WXYJEPA(nn.Module):
                  with_roll=False, roll_k=4, roll_chunk=4, metric="learned", n_ens=1,
                  with_causal_self=False, with_cont_act=False,
                  backbone="cnn", with_temporal=False, with_quasimetric=False,
-                 with_value_head=False, proposal_head="none"):
+                 with_value_head=False, proposal_head="none",
+                 d=D, action_scale=20.0, pred_hidden=192, pred_norm=False,
+                 gmm_modes=4, gmm_hidden=128):
         self.cin, self.obs, self.a_dim = cin, obs, int(a_dim)
+        self.d = int(d)
+        self.action_scale = float(action_scale)
         self.n_ens = int(n_ens)
         self.backbone_name = str(backbone)
         self.proposal_head_name = str(proposal_head)
         super().__init__()
         if self.backbone_name == "cnn":
-            self.enc = Encoder(cin=cin, obs=obs)
-            self.enc_t = Encoder(cin=cin, obs=obs)
+            self.enc = Encoder(d=self.d, cin=cin, obs=obs)
+            self.enc_t = Encoder(d=self.d, cin=cin, obs=obs)
         else:
             from .backbones import build_backbone  # circular-dep avoidance (backbones imports Encoder)
-            self.enc = build_backbone(self.backbone_name, cin=cin, obs=obs, out_dim=D)
-            self.enc_t = build_backbone(self.backbone_name, cin=cin, obs=obs, out_dim=D)
+            self.enc = build_backbone(self.backbone_name, cin=cin, obs=obs, out_dim=self.d)
+            self.enc_t = build_backbone(self.backbone_name, cin=cin, obs=obs, out_dim=self.d)
         self.enc_t.load_state_dict(self.enc.state_dict())
         for p in self.enc_t.parameters():
             p.requires_grad_(False)
-        self.pred = Predictor(a_dim=self.a_dim)
+        self.pred = Predictor(
+            d=self.d, a_dim=self.a_dim, action_scale=self.action_scale,
+            hidden=pred_hidden, use_norm=pred_norm,
+        )
         # 多预测器集成（n_ens > 1 时启用，实现“义可失败”认知不确定性；默认不建以兼容旧 ckpt）
         if self.n_ens > 1:
-            self.pred_ens = nn.ModuleList([Predictor(a_dim=self.a_dim) for _ in range(self.n_ens - 1)])
+            self.pred_ens = nn.ModuleList([
+                Predictor(
+                    d=self.d, a_dim=self.a_dim, action_scale=self.action_scale,
+                    hidden=pred_hidden, use_norm=pred_norm,
+                )
+                for _ in range(self.n_ens - 1)
+            ])
         else:
             self.pred_ens = None
         # 纯自监督本体逆动力学头：(s_t, s_{t+1}) -> 连续动作 a_t（零真值状态监督，默认不建兼容旧 ckpt）
         if with_causal_self:
             self.act_idm = nn.Sequential(
-                nn.Linear(D * 2, 128), nn.SiLU(), nn.Linear(128, self.a_dim)
+                nn.Linear(self.d * 2, 128), nn.SiLU(), nn.Linear(128, self.a_dim)
             )
         else:
             self.act_idm = None
-        self.dec = Decoder(cout=cin, obs=obs)
-        self.readout = nn.Sequential(nn.Linear(D, 128), nn.SiLU(), nn.Linear(128, 4))
-        self.fsq = FSQ()
+        self.dec = Decoder(d=self.d, cout=cin, obs=obs)
+        self.readout = nn.Sequential(nn.Linear(self.d, 128), nn.SiLU(), nn.Linear(128, 4))
+        self.fsq = FSQ(d=self.d)
         self.sigma = SymbolicDynamics()
-        self.lift = Lift()
+        self.lift = Lift(d=self.d)
         self.idm = IDM()
         self.edge = EdgeHead()
-        self.meaning = MeaningSpace(clip=clip_metric, metric=metric)
-        self.factor = FactorHeads()
-        self.contact_head = ContactHead()
+        self.meaning = MeaningSpace(d=self.d, clip=clip_metric, metric=metric)
+        self.factor = FactorHeads(d=self.d)
+        self.contact_head = ContactHead(d=self.d)
         # 纯观测无特权目标特征投影：把潜空间目标差 (s_g - s) 投影到 4 维供 alpha_net 使用
-        self.goal_proj = nn.Linear(D, 4)
+        self.goal_proj = nn.Linear(self.d, 4)
         # INTACT 意图头 G_η（共享 local/goal 的 action-law 算子）。默认不建，
         # 保持 v1.2 旧 checkpoint（无 intent.* 键）严格加载兼容。
         if with_intent:
             from .intent import IntentActor
-            self.intent = IntentActor(d=D, n_do=N_DO)
+            self.intent = IntentActor(d=self.d, n_do=N_DO)
         else:
             self.intent = None
         # v1.6 连续动作头（替代 33 符号离散字母表，消除 ≈11° 量化误差；默认不建兼容旧 ckpt）
         if with_cont_act:
             from .intent import ContinuousActionHead
-            self.cont_act = ContinuousActionHead(d=D, a_dim=self.a_dim)
+            self.cont_act = ContinuousActionHead(d=self.d, a_dim=self.a_dim)
         else:
             self.cont_act = None
         # Roll-JEPA 组件：时间分解循环预测器 + 双端共享动作块头（默认不建，旧 ckpt 兼容）
         if with_roll:
             from .roll import RolloutPredictor, RollActionPolicy
-            self.roll = RolloutPredictor(d=D, a_dim=self.a_dim, k=roll_k)
-            self.policy = RollActionPolicy(d=D, goal_dim=4, a_dim=self.a_dim, chunk=roll_chunk)
+            self.roll = RolloutPredictor(d=self.d, a_dim=self.a_dim, k=roll_k)
+            self.policy = RollActionPolicy(d=self.d, goal_dim=4, a_dim=self.a_dim, chunk=roll_chunk)
         else:
             self.roll = None
             self.policy = None
         # v2.1 JEPA 生态扩展组件（默认全部关闭，100% 兼容旧 checkpoint）
         if with_temporal:
             from .temporal import CausalTemporalPredictor
-            self.temporal_pred = CausalTemporalPredictor(z_dim=D, a_dim=self.a_dim)
+            self.temporal_pred = CausalTemporalPredictor(z_dim=self.d, a_dim=self.a_dim)
         else:
             self.temporal_pred = None
         if with_quasimetric:
             from .quasimetric import QuasimetricMeaning
-            self.quasimetric = QuasimetricMeaning(z_dim=D)
+            self.quasimetric = QuasimetricMeaning(z_dim=self.d)
         else:
             self.quasimetric = None
         if with_value_head:
             from .quasimetric import GoalValueHead
-            self.value_head = GoalValueHead(z_dim=D)
+            self.value_head = GoalValueHead(z_dim=self.d)
         else:
             self.value_head = None
         if self.proposal_head_name == "gmm":
             from .proposals import GMMActionHead
-            self.proposal = GMMActionHead(z_dim=D, a_dim=self.a_dim)
+            self.proposal = GMMActionHead(
+                z_dim=self.d, a_dim=self.a_dim, n_modes=gmm_modes, hidden_dim=gmm_hidden
+            )
         elif self.proposal_head_name == "flow":
             from .proposals import FlowMatchingActionHead
-            self.proposal = FlowMatchingActionHead(z_dim=D, a_dim=self.a_dim)
+            self.proposal = FlowMatchingActionHead(z_dim=self.d, a_dim=self.a_dim)
         else:
             self.proposal = None
         # 规划期属性持久化到 checkpoint（strict=False 兼容旧 ckpt）

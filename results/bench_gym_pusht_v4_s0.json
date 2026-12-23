@@ -1,0 +1,76 @@
+{
+  "benchmark": "gym_pusht/PushT-v0 (Pymunk) + lerobot/pusht (206 human demos) [v4: d128 + action_scale=1 + n_ens=3 + pessimistic_val + TemporalFlow1D + full-ep]",
+  "args": {
+    "device": "mps",
+    "steps": 24000,
+    "bs": 64,
+    "lr": 0.0005,
+    "chunk": 16,
+    "exec_steps": 8,
+    "latent_d": 128,
+    "n_ens": 3,
+    "eval_eps": 50,
+    "seed": 0,
+    "out": "results/bench_gym_pusht_v4_s0.json"
+  },
+  "params_m": 8.293,
+  "train_time": {
+    "train_s": 1490.3
+  },
+  "results": {
+    "bc_gaussian": {
+      "mean_max_reward": 0.0665,
+      "std_max_reward": 0.1074,
+      "success_rate": 0.0,
+      "success_at_085": 0.0,
+      "p50_ms": 2.64,
+      "p99_ms": 3.81,
+      "hz": 379.2
+    },
+    "gmm_direct": {
+      "mean_max_reward": 0.9341,
+      "std_max_reward": 0.1725,
+      "success_rate": 0.84,
+      "success_at_085": 0.88,
+      "p50_ms": 2.82,
+      "p99_ms": 3.76,
+      "hz": 354.7
+    },
+    "flow_direct": {
+      "mean_max_reward": 0.9636,
+      "std_max_reward": 0.1274,
+      "success_rate": 0.92,
+      "success_at_085": 0.94,
+      "p50_ms": 7.25,
+      "p99_ms": 9.77,
+      "hz": 137.9
+    },
+    "flow_te": {
+      "mean_max_reward": 0.9095,
+      "std_max_reward": 0.2169,
+      "success_rate": 0.76,
+      "success_at_085": 0.88,
+      "p50_ms": 7.09,
+      "p99_ms": 10.12,
+      "hz": 141.1
+    },
+    "wxy_gmm_guarded": {
+      "mean_max_reward": 0.9278,
+      "std_max_reward": 0.2066,
+      "success_rate": 0.84,
+      "success_at_085": 0.88,
+      "p50_ms": 3.99,
+      "p99_ms": 5.02,
+      "hz": 250.4
+    },
+    "wxy_flow_guarded": {
+      "mean_max_reward": 0.9475,
+      "std_max_reward": 0.1268,
+      "success_rate": 0.84,
+      "success_at_085": 0.9,
+      "p50_ms": 12.39,
+      "p99_ms": 17.58,
+      "hz": 80.7
+    }
+  }
+}

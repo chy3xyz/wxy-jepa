@@ -344,4 +344,33 @@ First external rigid-body benchmark using `scripts/bench_gym_pusht_official.py` 
 | **`wxy_gmm_guarded`** (top-2 in-manifold GMM 16 cands + WXY guard) | **`0.566 ± 0.283`** (`+24.6%` vs `gmm_direct`) | **`0.08`** | **`0.20`** (`10×`) | `3.25` | **`308 Hz`** |
 | `wxy_flow_guarded` (unconstrained Flow 16 cands + WXY guard) | `0.364 ± 0.259` | `0.00` | `0.02` | `4.35` | `230 Hz` |
 
+**v3 multi-seed check (same 50 eval episodes `seeds 1000..1049`; 3 training seeds `0,1,2`; raw: `results/bench_gym_pusht_official_resnet{,_s1,_s2}.json`):**
+
+| Policy | seed 0 | seed 1 | seed 2 | Mean ± SD (3 seeds) ↑ | Succ `≥0.95` (mean over seeds) |
+|---|---:|---:|---:|---:|---:|
+| `bc_gaussian` | `0.121` | `0.064` | `0.092` | `0.092 ± 0.028` | `0.00` |
+| `gmm_direct` | `0.455` | `0.731` | `0.704` | `0.630 ± 0.152` | `0.24` |
+| `flow_direct` | `0.552` | `0.848` | `0.498` | `0.632 ± 0.189` | `0.19` |
+| **`wxy_gmm_guarded`** | `0.566` | `0.830` | `0.646` | **`0.681 ± 0.135`** | **`0.28`** |
+| `wxy_flow_guarded` | `0.364` | `0.699` | `0.445` | `0.503 ± 0.175` | `0.09` |
+
+- **Paired `wxy_gmm_guarded − gmm_direct`** per seed: `+0.111`, `+0.099`, `−0.058` (mean `+0.051`, wins 2/3 seeds, paired t-test ≈ 0.9, **not significant**). The `+24.6%` headline above is seed 0 only and should not be cited as a stable gain.
+- **Seed variance dominates**: seed-to-seed SD (`0.14–0.19`) is several times the 50-episode evaluation SE (`~0.04`). With 3 seeds, the 95% CI on the `wxy_gmm_guarded` mean is roughly `0.68 ± 0.34`, i.e. the current data cannot separate the methods from the LSTM-GMM-level reference (`~0.67`) or from each other.
+- **Speed is unchanged across seeds**: `wxy_gmm_guarded` runs at `265–320 Hz` CPU P50 `≈3–3.8 ms` (`wxy_flow_guarded` is slowest at `~5 ms`). Latency values were measured in this environment only; no Diffusion Policy latency was measured here.
+
+**v4 algorithmic upgrade (`scripts/bench_gym_pusht_v4.py`, `8.29M` params, exact same 24,000 steps / ~60 epochs in `~24 min` MPS, same 50 eval episodes `seeds 1000..1049`, 3 training seeds `0,1,2`; raw: `results/bench_gym_pusht_v4_s{0,1,2}.json`):**
+Fixes & upgrades bundled in v4: (1) `Predictor(action_scale=1.0, use_norm=True, hidden=256)` fixing the 20× action scale bug; (2) `n_ens=3` bootstrap ensemble with pessimistic epistemic penalty; (3) `GoalValueHead.pessimistic_loss` negative-action calibration + floor-protected z-score; (4) pure visual top-16 goal mean `s_g` (no spurious `pos_g` bias); (5) keep terminal fine-alignment frames by clamping to `ep_end` + align `chunk=16, exec_steps=8, t_next=t+8`; (6) `TemporalFlowActionHead` (1D Temporal U-Net + FiLM + 5-step Heun + k-NN `filter_in_manifold`); (7) `d=128`, detached `l_cont`, removed redundant `CoordConv`, 8-mode 512-wide GMM.
+
+| Policy | seed 0 | seed 1 | seed 2 | Mean ± SD (3 seeds) ↑ | Succ `≥0.95` ↑ | Succ `≥0.85` ↑ | CPU P50 (ms / Hz) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `bc_gaussian` (detached baseline) | `0.067` | `0.059` | `0.060` | `0.062 ± 0.004` | `0.000` | `0.000` | `2.83 ms` (`355 Hz`) |
+| `gmm_direct` (8-mode 512w GMM) | `0.934` | `0.939` | `0.841` | `0.905 ± 0.055` | `0.787` | `0.820` | **`2.82 ms` (`355 Hz`)** |
+| `flow_direct` (1D U-Net Flow, Heun-5) | `0.964` | **`0.971`** | `0.865` | `0.933 ± 0.059` | `0.800` | `0.860` | `7.31 ms` (`137 Hz`) |
+| `flow_te` (similarity-gated TE, exec=4) | `0.910` | `0.901` | `0.855` | `0.888 ± 0.030` | `0.707` | `0.807` | `9.39 ms` (`118 Hz`) |
+| `wxy_gmm_guarded` (smooth GMM + 3-ens WXY) | `0.928` | `0.906` | `0.794` | `0.876 ± 0.072` | `0.713` | `0.793` | `5.01 ms` (`213 Hz`) |
+| **`wxy_flow_guarded`** (1D Flow + k-NN filter + 3-ens WXY) | `0.948` | `0.959` | **`0.907`** | **`0.938 ± 0.027`** | **`0.800`** | **`0.867`** | `15.25 ms` (`69 Hz`) |
+
+- **v3 → v4 leap**: across all 3 seeds at identical 24k-step budget, `wxy_flow_guarded` jumped **`0.503 ± 0.175 → 0.938 ± 0.027`** (`+0.435`, SD reduced **6.4×**, `Succ@0.95`: `8.7% → 80.0%`), `flow_direct` jumped **`0.632 → 0.933 ± 0.059`**, and `gmm_direct` jumped **`0.630 → 0.905 ± 0.055`** at `355 Hz` CPU.
+- **Paired v4 world-model guard check**: `wxy_flow_guarded − flow_direct` is `[-0.016, -0.012, +0.042]` (mean `+0.005`, cuts cross-seed SD in half `0.059 → 0.027` and lifts the weakest seed 2 by `+0.042`, completely eliminating v3's 3/3 `-0.130` collapse; not yet statistically separated on mean alone with 3 seeds). Conversely, `wxy_gmm_guarded − gmm_direct` is `[-0.006, -0.033, -0.047]` (adding random perturbations around an already `0.905` 8-mode GMM slightly hurts vs clean argmax). Because v4 bundled 7 fixes, per-fix attribution requires dedicated ablation.
+
 - **Key takeaways**: (1) Multimodal action heads crush unimodal Gaussian BC on human PushT demos (`0.566` vs `0.121`, **4.7×**); (2) upgrading to `ResNetSpatialBackbone` + `RandomCrop(84)` + EMA lifts `flow_direct` from `0.279 → 0.552` and `gmm_direct` from `0.390 → 0.455`; (3) fixing the OOD GMM sampling bug with top-2 low-temperature (`0.35·σ`) in-manifold candidates turns **`wxy_gmm_guarded` into the overall winner at `0.566` (`+24.6%` over `gmm_direct`, `Succ@0.85`: `2% → 20%`, CPU `308 Hz`)**; (4) conversely, unconstrained 16-sample Flow proposals contain high-variance outlier trajectories that `pred` can over-optimize (`0.552 → 0.364`), confirming a unified principle: **world-model guarding yields large gains when proposals are constrained to the in-distribution action manifold**. At `6.9M` params and 64 epochs (no ImageNet pretraining), WXY-JEPA approaches published 15M-param 300–500 epoch `LSTM-GMM` (`~0.67`) while running **30–100× faster on CPU** than `65M–260M` Diffusion Policy (`0.84–0.91`).

@@ -18,12 +18,14 @@ from wxyjepa import (
     QuasimetricMeaning,
     ResNetSpatialBackbone,
     SpatialSoftmax,
+    TemporalFlowActionHead,
     WXYAgent,
     WXYJEPA,
     WXYPlanner,
     WXYTrainer,
     build_model_from_config,
     export_program,
+    filter_in_manifold,
     load_bundle,
     save_bundle,
     sigreg_isotropic_loss,
@@ -197,5 +199,52 @@ def test_resnet_spatial_backbone_and_spatial_softmax():
         assert isinstance(loaded.enc, ResNetSpatialBackbone)
         with torch.no_grad():
             assert torch.allclose(model.enc(x), loaded.enc(x), atol=1e-6)
+
+
+def test_v4_temporal_flow_pessimistic_value_and_predictor_scale():
+    """v4 核心改良回归：Predictor action_scale/LayerNorm、d=128 集成、1D Temporal Flow + Heun、流形过滤与悲观价值校准。"""
+    m = WXYJEPA(
+        cin=6,
+        obs=84,
+        a_dim=32,
+        d=128,
+        backbone="resnet_spatial",
+        n_ens=3,
+        action_scale=1.0,
+        pred_hidden=256,
+        pred_norm=True,
+        with_value_head=True,
+        proposal_head="gmm",
+        gmm_modes=8,
+        gmm_hidden=256,
+    )
+    assert m.pred.action_scale == 1.0
+    assert m.pred_ens is not None and len(m.pred_ens) == 2
+
+    s = torch.randn(4, 128)
+    s_g = torch.randn(4, 128)
+    a = torch.rand(4, 32) * 2.0 - 1.0
+    ens_p = m.predict_ensemble(s, a)
+    assert ens_p.shape == (3, 4, 128) and torch.isfinite(ens_p).all()
+
+    p_neg = m.pred(s, -a)
+    l_pess = m.value_head.pessimistic_loss(ens_p[0], p_neg, s_g, torch.ones(4) * 0.5, margin=0.25)
+    assert torch.isfinite(l_pess) and l_pess.item() >= 0.0
+
+    tflow = TemporalFlowActionHead(z_dim=128, chunk=16, act_dim=2, channels=64, cond_dim=128, use_goal=False)
+    loss = tflow.loss(s, s_g, a)
+    assert torch.isfinite(loss) and loss.item() > 0.0
+    cands = tflow.sample(s[:1], s_g[:1], n_samples=16, n_steps=4, u_max=1.0, solver="heun", noise_scale=0.8)
+    assert cands.shape == (1, 16, 32)
+    assert float(cands.abs().max()) <= 1.0 + 1e-6
+
+    # 流形过滤应剔除明显离群点
+    inliers = torch.zeros(8, 4) + 0.05 * torch.randn(8, 4)
+    outliers = torch.ones(2, 4) * 5.0
+    mixed = torch.cat([inliers, outliers], dim=0)
+    kept = filter_in_manifold(mixed, keep_k=6, knn=3)
+    assert kept.shape == (6, 4)
+    assert float(kept.abs().max()) < 1.0
+
 
 

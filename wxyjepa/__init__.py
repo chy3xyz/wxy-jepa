@@ -16,7 +16,7 @@ from .export import WXYStepModule, benchmark_latency, export_onnx, export_progra
 from .gym_adapter import GymAdapter
 from .model import WXYJEPA
 from .planners import ActionResult, WXYPlanner
-from .proposals import FlowMatchingActionHead, GMMActionHead
+from .proposals import FlowMatchingActionHead, GMMActionHead, TemporalFlowActionHead, filter_in_manifold
 from .quasimetric import GoalValueHead, QuasimetricMeaning
 from .temporal import CausalTemporalPredictor, sigreg_isotropic_loss, vicreg_loss
 from .trainer import TrainCheckpoint, WXYTrainer
@@ -63,4 +63,6 @@ __all__ = [
     "GoalValueHead",
     "FlowMatchingActionHead",
     "GMMActionHead",
+    "TemporalFlowActionHead",
+    "filter_in_manifold",
 ]

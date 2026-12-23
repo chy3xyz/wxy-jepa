@@ -151,3 +151,20 @@ class GoalValueHead(nn.Module):
         done_f = done.to(device=v_pred.device, dtype=v_pred.dtype).reshape_as(v_pred)
         td_target = (cost + (1.0 - done_f) * gamma * v_next).detach()
         return F.huber_loss(v_pred, td_target)
+
+    def pessimistic_loss(
+        self,
+        z_pos: Tensor,
+        z_neg: Tensor,
+        z_g: Tensor,
+        target_pos: Tensor,
+        margin: float = 0.20,
+        neg_weight: float = 0.5,
+    ) -> Tensor:
+        """悲观负样本校准损失：正转移回归真实 cost-to-go，同时压制错误动作预测态被误判为低代价。"""
+        v_pos = self.forward(z_pos, z_g)
+        v_neg = self.forward(z_neg, z_g)
+        t_pos = target_pos.to(device=v_pos.device, dtype=v_pos.dtype).reshape_as(v_pos)
+        l_pos = F.smooth_l1_loss(v_pos, t_pos)
+        l_neg = F.relu(t_pos.detach() + float(margin) - v_neg).pow(2).mean()
+        return l_pos + float(neg_weight) * l_neg
