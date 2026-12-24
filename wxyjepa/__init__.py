@@ -3,6 +3,7 @@
 from .agent import RuntimeSafetyGuard, WXYAgent
 from .backbones import (
     PatchViTBackbone,
+    PretrainedResNetSpatialBackbone,
     PretrainedTimmBackbone,
     ResNetSpatialBackbone,
     SpatialSoftmax,
@@ -53,6 +54,7 @@ __all__ = [
     "VisionBackbone",
     "SpatialSoftmax",
     "ResNetSpatialBackbone",
+    "PretrainedResNetSpatialBackbone",
     "PatchViTBackbone",
     "PretrainedTimmBackbone",
     "build_backbone",

@@ -15,6 +15,7 @@ from wxyjepa import (
     ModelConfig,
     PatchViTBackbone,
     PlanConfig,
+    PretrainedResNetSpatialBackbone,
     QuasimetricMeaning,
     ResNetSpatialBackbone,
     SpatialSoftmax,
@@ -23,6 +24,7 @@ from wxyjepa import (
     WXYJEPA,
     WXYPlanner,
     WXYTrainer,
+    build_backbone,
     build_model_from_config,
     export_program,
     filter_in_manifold,
@@ -245,6 +247,49 @@ def test_v4_temporal_flow_pessimistic_value_and_predictor_scale():
     kept = filter_in_manifold(mixed, keep_k=6, knn=3)
     assert kept.shape == (6, 4)
     assert float(kept.abs().max()) < 1.0
+
+
+def test_pretrained_resnet_spatial_backbone_frozen_bn_and_multiframe():
+    """PretrainedResNetSpatialBackbone：单帧/双帧 Siamese、FrozenBN 训练推理一致性、分阶段冻结/解冻。"""
+    cfg = ModelConfig(
+        env="pusht",
+        cin=3,
+        obs=160,
+        a_dim=14,
+        backbone="resnet18_spatial",
+    ).validate()
+    assert cfg.backbone == "resnet18_spatial"
+
+    # 单帧 + FrozenBN（pretrained=False 保持离线可测）
+    bb = build_backbone("resnet18_spatial", cin=3, obs=160, out_dim=192, pretrained=False, freeze_bn=True)
+    assert isinstance(bb, PretrainedResNetSpatialBackbone)
+    assert all(not isinstance(mod, torch.nn.BatchNorm2d) for mod in bb.modules())
+
+    x = torch.rand(2, 3, 160, 216)
+    bb.train()
+    z_train, tok_train = bb.forward_tokens(x)
+    bb.eval()
+    with torch.no_grad():
+        z_eval, _ = bb.forward_tokens(x)
+    assert z_train.shape == (2, 192) and torch.isfinite(z_train).all()
+    assert tok_train.shape == (2, 35, 512)
+    assert torch.allclose(z_train, z_eval, atol=1e-6)
+
+    # 验证 linear-probe 冻结与解冻参数分组
+    bb.set_trunk_trainable(False)
+    assert all(not p.requires_grad for p in bb.trunk_parameters())
+    assert all(p.requires_grad for p in bb.head_parameters())
+    bb.set_trunk_trainable(True)
+    assert any(p.requires_grad for p in bb.trunk_parameters())
+
+    # 双帧 Siamese 共享主干 (cin=6)
+    bb2 = PretrainedResNetSpatialBackbone(cin=6, obs=160, out_dim=128, pretrained=False, freeze_bn=True)
+    x2 = torch.rand(2, 6, 160, 216)
+    z2 = bb2(x2)
+    assert z2.shape == (2, 128) and torch.isfinite(z2).all()
+    z2.sum().backward()
+    assert bb2.conv1.weight.grad is not None and torch.isfinite(bb2.conv1.weight.grad).all()
+
 
 
 

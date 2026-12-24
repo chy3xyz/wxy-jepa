@@ -19,6 +19,13 @@ try:
 except ImportError:  # pragma: no cover - optional dependency
     timm = None
 
+try:
+    import torchvision.models as _tvm
+    from torchvision.ops import FrozenBatchNorm2d as _FrozenBatchNorm2d
+except ImportError:  # pragma: no cover - optional dependency
+    _tvm = None
+    _FrozenBatchNorm2d = None
+
 
 class VisionBackbone(nn.Module):
     """Base class for vision backbones returning pooled latents and spatial tokens."""
@@ -381,6 +388,165 @@ class ResNetSpatialBackbone(VisionBackbone):
         return z, tokens
 
 
+def _replace_bn_with_frozen_bn(module: nn.Module) -> nn.Module:
+    """递归将所有 nn.BatchNorm2d 替换为 FrozenBatchNorm2d，精确保留预训练统计量与仿射参数。"""
+    if _FrozenBatchNorm2d is None:
+        raise ImportError("FrozenBatchNorm2d requires `torchvision`, which is not installed.")
+    for name, child in list(module.named_children()):
+        if isinstance(child, nn.BatchNorm2d):
+            fbn = _FrozenBatchNorm2d(child.num_features, eps=child.eps)
+            with torch.no_grad():
+                if child.weight is not None:
+                    fbn.weight.copy_(child.weight)
+                if child.bias is not None:
+                    fbn.bias.copy_(child.bias)
+                if child.running_mean is not None:
+                    fbn.running_mean.copy_(child.running_mean)
+                if child.running_var is not None:
+                    fbn.running_var.copy_(child.running_var)
+            setattr(module, name, fbn)
+        else:
+            _replace_bn_with_frozen_bn(child)
+    return module
+
+
+class PretrainedResNetSpatialBackbone(VisionBackbone):
+    """ImageNet 预训练 ResNet-18/34 + 双尺度 SpatialSoftmax（layer3 stride-16 + layer4 stride-32）骨干。
+
+    专为少样本机器人操作（如 ALOHA 50 demos）设计：
+    - 外部输入保持 WXY-JEPA 统一的 `[0, 1]` RGB 张量，内部自动执行 ImageNet 均值/方差归一化；
+    - 支持 `cin=3` 单帧以及 `cin=3*T` 多帧 Siamese 共享预训练主干（零破坏 3 通道预训练 `conv1`）；
+    - 默认用 `FrozenBatchNorm2d` 替换 `BatchNorm2d`（ACT 同款），彻底避免小 batch 与 EMA 下的 BN 统计漂移；
+    - 同时从 `layer3`（高空间分辨率，定位小物体/夹爪指尖）和 `layer4`（高层语义）提取 SpatialSoftmax 关键点与全局特征。
+    """
+
+    def __init__(
+        self,
+        cin: int = 3,
+        obs: int = 160,
+        out_dim: int = D,
+        arch: str = "resnet18",
+        pretrained: bool = True,
+        freeze_bn: bool = True,
+        freeze_stages: int = 0,
+        num_kp_l3: int = 48,
+        num_kp_l4: int = 32,
+    ) -> None:
+        if _tvm is None:
+            raise ImportError(
+                "PretrainedResNetSpatialBackbone requires `torchvision`, which is not installed."
+            )
+        if cin % 3 != 0 or cin <= 0:
+            raise ValueError(f"PretrainedResNetSpatialBackbone expects cin to be a positive multiple of 3, got {cin}")
+        if arch not in ("resnet18", "resnet34"):
+            raise ValueError(f"Unsupported arch '{arch}'. Expected 'resnet18' or 'resnet34'.")
+
+        n_frames = cin // 3
+        c3, c4 = 256, 512
+        super().__init__(out_dim=out_dim, token_dim=c4)
+        self.cin = int(cin)
+        self.obs = int(obs)
+        self.n_frames = int(n_frames)
+        self.arch = str(arch)
+        self.pretrained = bool(pretrained)
+        self.freeze_bn = bool(freeze_bn)
+        self.freeze_stages = int(freeze_stages)
+
+        if arch == "resnet18":
+            weights = _tvm.ResNet18_Weights.DEFAULT if pretrained else None
+            net = _tvm.resnet18(weights=weights)
+        else:
+            weights = _tvm.ResNet34_Weights.DEFAULT if pretrained else None
+            net = _tvm.resnet34(weights=weights)
+
+        if self.freeze_bn:
+            _replace_bn_with_frozen_bn(net)
+
+        self.conv1 = net.conv1
+        self.bn1 = net.bn1
+        self.relu = net.relu
+        self.maxpool = net.maxpool
+        self.layer1 = net.layer1
+        self.layer2 = net.layer2
+        self.layer3 = net.layer3
+        self.layer4 = net.layer4
+
+        self.register_buffer("img_mean", torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1), persistent=False)
+        self.register_buffer("img_std", torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1), persistent=False)
+
+        self.kp_conv_l3 = nn.Conv2d(c3, num_kp_l3, kernel_size=1)
+        self.kp_conv_l4 = nn.Conv2d(c4, num_kp_l4, kernel_size=1)
+        self.spatial_softmax = SpatialSoftmax()
+
+        per_frame_dim = num_kp_l3 * 2 + num_kp_l4 * 2 + c4
+        self.proj = nn.Sequential(
+            nn.Linear(per_frame_dim * self.n_frames, 256),
+            nn.LayerNorm(256),
+            nn.SiLU(inplace=True),
+            nn.Linear(256, out_dim),
+        )
+
+        if self.freeze_stages > 0:
+            self._apply_freeze_stages(self.freeze_stages)
+
+    def _trunk_modules(self):
+        return (self.conv1, self.bn1, self.layer1, self.layer2, self.layer3, self.layer4)
+
+    def _head_modules(self):
+        return (self.kp_conv_l3, self.kp_conv_l4, self.proj)
+
+    def _apply_freeze_stages(self, stages: int) -> None:
+        stage_groups = [
+            (self.conv1, self.bn1, self.layer1),
+            (self.layer2,),
+            (self.layer3,),
+            (self.layer4,),
+        ]
+        for idx in range(min(stages, len(stage_groups))):
+            for mod in stage_groups[idx]:
+                for p in mod.parameters():
+                    p.requires_grad_(False)
+
+    def set_trunk_trainable(self, trainable: bool) -> None:
+        """动态冻结或解冻预训练主干（用于前几百步 linear-probe 热身）。"""
+        for mod in self._trunk_modules():
+            for p in mod.parameters():
+                p.requires_grad_(bool(trainable))
+        if trainable and self.freeze_stages > 0:
+            self._apply_freeze_stages(self.freeze_stages)
+
+    def trunk_parameters(self):
+        for mod in self._trunk_modules():
+            yield from mod.parameters()
+
+    def head_parameters(self):
+        for mod in self._head_modules():
+            yield from mod.parameters()
+
+    def forward_tokens(self, x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+        if x.ndim != 4 or x.shape[1] != self.cin:
+            raise ValueError(f"Expected (B, {self.cin}, H, W), got {tuple(x.shape)}")
+        b, _, h, w = x.shape
+        x_rgb = x.reshape(b * self.n_frames, 3, h, w)
+        x_norm = (x_rgb - self.img_mean) / self.img_std
+
+        f = self.maxpool(self.relu(self.bn1(self.conv1(x_norm))))
+        f = self.layer1(f)
+        f = self.layer2(f)
+        f3 = self.layer3(f)   # (B*T, 256, H/16, W/16)
+        f4 = self.layer4(f3)  # (B*T, 512, H/32, W/32)
+
+        kp3 = self.spatial_softmax(self.kp_conv_l3(f3))
+        kp4 = self.spatial_softmax(self.kp_conv_l4(f4))
+        gap4 = f4.mean(dim=(-2, -1))
+        feat = torch.cat([kp3, kp4, gap4], dim=-1).reshape(b, -1)
+        z = self.proj(feat)
+
+        f4_last = f4.reshape(b, self.n_frames, f4.shape[1], f4.shape[2], f4.shape[3])[:, -1]
+        tokens = f4_last.flatten(2).transpose(1, 2)
+        return z, tokens
+
+
 def build_backbone(
     name: str,
     *,
@@ -394,6 +560,8 @@ def build_backbone(
     Supported `name` values:
       - `"cnn"`: returns the default `wxyjepa.model.Encoder(d=out_dim, cin=cin, obs=obs)`.
       - `"resnet_spatial"`: returns `ResNetSpatialBackbone(cin=cin, obs=obs, out_dim=out_dim, **kwargs)`.
+      - `"resnet18_spatial"`: returns `PretrainedResNetSpatialBackbone(cin=cin, obs=obs, out_dim=out_dim, arch="resnet18", **kwargs)`.
+      - `"resnet34_spatial"`: returns `PretrainedResNetSpatialBackbone(cin=cin, obs=obs, out_dim=out_dim, arch="resnet34", **kwargs)`.
       - `"patch_vit"`: returns `PatchViTBackbone(cin=cin, obs=obs, out_dim=out_dim, **kwargs)`.
       - `"timm:<model_name>"`: returns `PretrainedTimmBackbone(model_name, cin=cin, out_dim=out_dim, **kwargs)`.
     """
@@ -403,6 +571,10 @@ def build_backbone(
         return Encoder(d=out_dim, cin=cin, obs=obs)
     if name == "resnet_spatial":
         return ResNetSpatialBackbone(cin=cin, obs=obs, out_dim=out_dim, **kwargs)
+    if name == "resnet18_spatial":
+        return PretrainedResNetSpatialBackbone(cin=cin, obs=obs, out_dim=out_dim, arch="resnet18", **kwargs)
+    if name == "resnet34_spatial":
+        return PretrainedResNetSpatialBackbone(cin=cin, obs=obs, out_dim=out_dim, arch="resnet34", **kwargs)
     if name == "patch_vit":
         return PatchViTBackbone(cin=cin, obs=obs, out_dim=out_dim, **kwargs)
     if name.startswith("timm:"):
@@ -411,5 +583,6 @@ def build_backbone(
             raise ValueError("Expected timm model name after 'timm:' prefix.")
         return PretrainedTimmBackbone(model_name=model_name, cin=cin, out_dim=out_dim, **kwargs)
     raise ValueError(
-        f"Unknown backbone '{name}'. Expected 'cnn', 'resnet_spatial', 'patch_vit', or 'timm:<model_name>'."
+        f"Unknown backbone '{name}'. Expected 'cnn', 'resnet_spatial', 'resnet18_spatial', "
+        f"'resnet34_spatial', 'patch_vit', or 'timm:<model_name>'."
     )
