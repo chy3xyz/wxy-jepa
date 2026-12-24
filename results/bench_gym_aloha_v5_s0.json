@@ -1,0 +1,77 @@
+{
+  "benchmark": "gym_aloha/AlohaTransferCube-v0 (3D MuJoCo 14-DoF) + lerobot 50 demos [v5 hi-res 160x216, kp=64, d=192]",
+  "args": {
+    "device": "mps",
+    "steps": 24000,
+    "bs": 48,
+    "lr": 0.0004,
+    "chunk": 48,
+    "exec_steps": 16,
+    "latent_d": 192,
+    "n_ens": 3,
+    "eval_eps": 50,
+    "seed": 0,
+    "save_ckpt": "/tmp/wxy_aloha_data/aloha_v5_s0.pt",
+    "out": "results/bench_gym_aloha_v5_s0.json"
+  },
+  "params_m": 13.305,
+  "train_time": {
+    "train_s": 3752.6
+  },
+  "results": {
+    "gmm_te": {
+      "success_rate": 0.24,
+      "lift_rate": 0.66,
+      "mean_max_reward": 1.86,
+      "std_max_reward": 1.4562,
+      "p50_ms": 7.31,
+      "p99_ms": 8.18,
+      "hz": 136.8
+    },
+    "wxy_gmm_te": {
+      "success_rate": 0.5,
+      "lift_rate": 0.72,
+      "mean_max_reward": 2.44,
+      "std_max_reward": 1.7107,
+      "p50_ms": 7.4,
+      "p99_ms": 9.93,
+      "hz": 135.2
+    },
+    "flow_e16": {
+      "success_rate": 0.14,
+      "lift_rate": 0.6,
+      "mean_max_reward": 1.6,
+      "std_max_reward": 1.2806,
+      "p50_ms": 14.63,
+      "p99_ms": 17.07,
+      "hz": 68.3
+    },
+    "flow_e24": {
+      "success_rate": 0.3,
+      "lift_rate": 0.64,
+      "mean_max_reward": 1.94,
+      "std_max_reward": 1.5673,
+      "p50_ms": 14.17,
+      "p99_ms": 16.49,
+      "hz": 70.6
+    },
+    "wxy_flow_e16": {
+      "success_rate": 0.1,
+      "lift_rate": 0.64,
+      "mean_max_reward": 1.58,
+      "std_max_reward": 1.1677,
+      "p50_ms": 33.24,
+      "p99_ms": 39.12,
+      "hz": 30.1
+    },
+    "wxy_flow_e24": {
+      "success_rate": 0.32,
+      "lift_rate": 0.64,
+      "mean_max_reward": 2.0,
+      "std_max_reward": 1.5748,
+      "p50_ms": 33.66,
+      "p99_ms": 39.05,
+      "hz": 29.7
+    }
+  }
+}
