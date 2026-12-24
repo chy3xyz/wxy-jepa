@@ -374,3 +374,30 @@ Fixes & upgrades bundled in v4: (1) `Predictor(action_scale=1.0, use_norm=True, 
 - **Paired v4 world-model guard check**: `wxy_flow_guarded − flow_direct` is `[-0.016, -0.012, +0.042]` (mean `+0.005`, cuts cross-seed SD in half `0.059 → 0.027` and lifts the weakest seed 2 by `+0.042`, completely eliminating v3's 3/3 `-0.130` collapse; not yet statistically separated on mean alone with 3 seeds). Conversely, `wxy_gmm_guarded − gmm_direct` is `[-0.006, -0.033, -0.047]` (adding random perturbations around an already `0.905` 8-mode GMM slightly hurts vs clean argmax). Because v4 bundled 7 fixes, per-fix attribution requires dedicated ablation.
 
 - **Key takeaways**: (1) Multimodal action heads crush unimodal Gaussian BC on human PushT demos (`0.566` vs `0.121`, **4.7×**); (2) upgrading to `ResNetSpatialBackbone` + `RandomCrop(84)` + EMA lifts `flow_direct` from `0.279 → 0.552` and `gmm_direct` from `0.390 → 0.455`; (3) fixing the OOD GMM sampling bug with top-2 low-temperature (`0.35·σ`) in-manifold candidates turns **`wxy_gmm_guarded` into the overall winner at `0.566` (`+24.6%` over `gmm_direct`, `Succ@0.85`: `2% → 20%`, CPU `308 Hz`)**; (4) conversely, unconstrained 16-sample Flow proposals contain high-variance outlier trajectories that `pred` can over-optimize (`0.552 → 0.364`), confirming a unified principle: **world-model guarding yields large gains when proposals are constrained to the in-distribution action manifold**. At `6.9M` params and 64 epochs (no ImageNet pretraining), WXY-JEPA approaches published 15M-param 300–500 epoch `LSTM-GMM` (`~0.67`) while running **30–100× faster on CPU** than `65M–260M` Diffusion Policy (`0.84–0.91`).
+
+## 15. Second External Benchmark: `gym_aloha/AlohaTransferCube-v0` (3D MuJoCo 14-DoF Bimanual)
+
+First 3D MuJoCo bimanual manipulation benchmark via `scripts/bench_gym_aloha_v4.py` (`lerobot/aloha_sim_transfer_cube_human`: 50 human demos, 20,000 frames at 50 Hz, 14-DoF dual arms + grippers; single top-down `88×120` RGB + 28D dual-frame proprioception; `chunk=32, exec_steps=16, a_dim=448`; `10.61M` params from scratch, zero pretraining, 24,000 steps / ~77 epochs in `39 min` MPS; 50 online MuJoCo test episodes `seeds 1000..1049`, CPU inference; raw: `results/bench_gym_aloha_v4_s0.json`):
+
+| Policy (all sharing the exact same `10.61M` WXY-JEPA v4 backbone) | Success (`r≥4`) ↑ | Lift (`r≥2`) ↑ | Mean Max Reward (`0..4`) ↑ | CPU P50 (ms / Hz) |
+|---|---:|---:|---:|---:|
+| `bc_gaussian` (detached unimodal baseline) | `0.00` | `0.08` | `0.18 ± 0.55` | `3.43 ms` (`291 Hz`) |
+| **`gmm_direct`** (4-mode 512w GMM argmax) | **`0.54`** | **`0.82`** | **`2.78 ± 1.45`** | **`3.50 ms` (`286 Hz`)** |
+| `flow_direct` (1D U-Net Flow, Heun-5, `noise_scale=0.80`) | `0.24` | `0.68` | `1.92 ± 1.41` | `8.31 ms` (`120 Hz`) |
+| `wxy_gmm_guarded` (unfiltered all-4 GMM modes + 3-ens WXY) | `0.00` | `0.06` | `0.18 ± 0.52` | `4.09 ms` (`244 Hz`) |
+| `wxy_flow_guarded` (1D Flow + k-NN filter + 3-ens WXY) | `0.20` | `0.70` | `1.86 ± 1.34` | `17.62 ms` (`57 Hz`) |
+
+- **Takeaways (seed 0 baseline)**: (1) Without any architecture tuning or ImageNet pretraining, `gmm_direct` immediately reaches **`54%` full 3D bimanual cube transfer (`82%` grasp-and-lift)** at **`286 Hz` CPU** from only 50 demos; (2) `wxy_gmm_guarded` collapsed to `0.00` because it evaluated all 4 GMM modes without filtering dead/near-zero-weight modes (`prob < 0.05`); (3) on 50-demo 14-DoF 448D chunks, `flow_direct` (`noise_scale=0.80`) still suffers precision jitter during mid-air handoff (`68%` lift → `24%` transfer), whereas `wxy_flow_guarded` preserved `70%` lift (`57 Hz` CPU, >50 Hz control rate).
+
+**v4+TE upgrade (`chunk=48`, `32,000` steps / ~102 epochs in `~40 min` MPS, `11.79M` params, dead-mode filtering `prob ≥ 0.05`, low-temp Flow `0.25/0.35`, ACT exponential Temporal Ensembling; 3 training seeds `0,1,2`; raw: `results/bench_gym_aloha_v4_te_s{0,1,2}.json`):**
+
+| Policy (all sharing the exact same `11.79M` WXY-JEPA v4 backbone) | seed 0 | seed 1 | seed 2 | **Succ (`r≥4`) Mean ± SD** ↑ | Lift (`r≥2`) ↑ | MaxR (`0..4`) ↑ | CPU P50 (ms / Hz) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `gmm_direct` (`exec=16`) | `0.34` | `0.24` | `0.38` | `0.320 ± 0.072` | `0.787` | `2.29 ± 0.31` | `3.07 ms` (`326 Hz`) |
+| `gmm_te` (+ TE, `exec=2`) | `0.52` | `0.32` | `0.38` | `0.407 ± 0.103` | `0.733` | `2.42 ± 0.10` | **`2.98 ms` (`336 Hz`)** |
+| **`wxy_gmm_te`** (+ dead-mode-filtered 3-ens WXY + TE) | **`0.66`** | `0.38` | `0.32` | `0.453 ± 0.181` | `0.727` | `2.48 ± 0.58` | **`3.35 ms` (`305 Hz`)** |
+| **`flow_direct`** (1D U-Net Flow, Heun-5, `noise=0.25`, `exec=16`) | `0.30` | **`0.46`** | **`0.62`** | **`0.460 ± 0.160`** | **`0.820`** | **`2.65 ± 0.56`** | `8.68 ms` (`115 Hz`) |
+| `flow_te` (+ TE, `exec=4`) | `0.34` | `0.38` | `0.34` | `0.353 ± 0.023` | `0.780` | `2.43 ± 0.11` | `8.59 ms` (`117 Hz`) |
+| `wxy_flow_te` (+ k-NN filter + 3-ens WXY + TE) | `0.36` | `0.40` | `0.34` | `0.367 ± 0.031` | `0.787` | `2.49 ± 0.15` | `20.82 ms` (`48 Hz`) |
+
+- **3-seed takeaways**: (1) From only 50 human demos and `11.79M` from-scratch params (`88×120` top-down RGB, zero ImageNet pretraining), `flow_direct` reaches **`46.0% ± 16.0%`** full 3D bimanual transfer (**`82.0%`** lift, `115 Hz` CPU) and `wxy_gmm_te` reaches **`45.3% ± 18.1%`** (`305 Hz` CPU); (2) paired `wxy_gmm_te − gmm_te` is `[+0.14, +0.06, -0.06]` (mean `+0.047`, 2/3 wins, not yet significant at 3 seeds), and `wxy_flow_te − flow_te` is `[+0.02, +0.02, 0.00]` (never worse, `SD=0.031`); (3) ACT-style TE helps deterministic `gmm_direct` (`32.0% → 40.7%`) but hurts stochastic `flow_direct` (`46.0% → 35.3%`) because averaging slightly shifted Flow samples blurs gripper open/close timing; (4) `88×120` from-scratch resolution remains the main gap to published 50-demo ACT (`~80–86%`, ImageNet ResNet-18 + `480×640` + ~80M Transformer).
