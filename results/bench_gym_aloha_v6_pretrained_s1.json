@@ -1,0 +1,86 @@
+{
+  "benchmark": "gym_aloha/AlohaTransferCube-v0 (3D MuJoCo 14-DoF) + lerobot 50 demos [v6 pretrained=True resnet18_spatial 160x216, d=192]",
+  "args": {
+    "device": "mps",
+    "arch": "resnet18",
+    "no_pretrained": false,
+    "steps": 18000,
+    "bs": 64,
+    "lr": 0.0004,
+    "lr_backbone": 4e-05,
+    "freeze_trunk_steps": 500,
+    "freeze_stages": 0,
+    "no_color_jitter": false,
+    "chunk": 48,
+    "exec_steps": 16,
+    "latent_d": 192,
+    "n_ens": 3,
+    "eval_eps": 50,
+    "gmm_prob_thr": 0.25,
+    "seed": 1,
+    "save_ckpt": "/tmp/wxy_aloha_data/aloha_v6_pretrained_s1.pt",
+    "load_ckpt": "",
+    "out": "results/bench_gym_aloha_v6_pretrained_s1.json"
+  },
+  "params_m": 30.218,
+  "deploy_params_m": 18.8,
+  "train_time": {
+    "train_s": 3677.3
+  },
+  "results": {
+    "gmm_te": {
+      "success_rate": 0.46,
+      "lift_rate": 0.84,
+      "mean_max_reward": 2.68,
+      "std_max_reward": 1.3333,
+      "p50_ms": 6.69,
+      "p99_ms": 11.3,
+      "hz": 149.6
+    },
+    "wxy_gmm_te": {
+      "success_rate": 0.48,
+      "lift_rate": 0.9,
+      "mean_max_reward": 2.84,
+      "std_max_reward": 1.1723,
+      "p50_ms": 7.34,
+      "p99_ms": 12.75,
+      "hz": 136.2
+    },
+    "flow_e16": {
+      "success_rate": 0.58,
+      "lift_rate": 0.86,
+      "mean_max_reward": 3.0,
+      "std_max_reward": 1.2329,
+      "p50_ms": 13.42,
+      "p99_ms": 21.28,
+      "hz": 74.5
+    },
+    "flow_e24": {
+      "success_rate": 0.62,
+      "lift_rate": 0.88,
+      "mean_max_reward": 3.12,
+      "std_max_reward": 1.16,
+      "p50_ms": 13.23,
+      "p99_ms": 17.86,
+      "hz": 75.6
+    },
+    "wxy_flow_e16": {
+      "success_rate": 0.6,
+      "lift_rate": 0.8,
+      "mean_max_reward": 3.0,
+      "std_max_reward": 1.2649,
+      "p50_ms": 30.09,
+      "p99_ms": 43.95,
+      "hz": 33.2
+    },
+    "wxy_flow_e24": {
+      "success_rate": 0.6,
+      "lift_rate": 0.84,
+      "mean_max_reward": 3.04,
+      "std_max_reward": 1.2159,
+      "p50_ms": 28.59,
+      "p99_ms": 36.51,
+      "hz": 35.0
+    }
+  }
+}
