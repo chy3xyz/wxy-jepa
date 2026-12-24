@@ -29,6 +29,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from wxyjepa import (
+    FlowMatchingActionHead,
     TemporalFlowActionHead,
     WXYJEPA,
     filter_in_manifold,
@@ -98,7 +99,14 @@ def load_lerobot_pusht(cache_dir: str = "/tmp/wxy_pusht_data") -> Dict[str, np.n
 class PushTChunkSamplerV4:
     """采样 2 帧 RGB + RandomCrop(84) (cin=6)、双帧 agent_pos 与 chunk 步动作块（保留末尾精对齐帧）。"""
 
-    def __init__(self, data: Dict[str, np.ndarray], chunk: int = 16, exec_steps: int = 8, crop_hw: int = 84):
+    def __init__(
+        self,
+        data: Dict[str, np.ndarray],
+        chunk: int = 16,
+        exec_steps: int = 8,
+        crop_hw: int = 84,
+        truncate_ep: bool = False,
+    ):
         self.frames = data["frames"]
         self.actions = data["actions"]
         self.states = data["states"]
@@ -114,8 +122,12 @@ class PushTChunkSamplerV4:
         self.center_off = self.max_off // 2
 
         n = len(self.ep_idx)
-        # 保留所有帧（含末尾精对齐段），越界索引按同轨迹末帧截断填充
-        self.valid = np.arange(n, dtype=np.int64)
+        if truncate_ep:
+            valid = [t for t in range(n - self.chunk) if self.ep_idx[t + self.chunk] == self.ep_idx[t]]
+            self.valid = np.asarray(valid, dtype=np.int64)
+        else:
+            # 保留所有帧（含末尾精对齐段），越界索引按同轨迹末帧截断填充
+            self.valid = np.arange(n, dtype=np.int64)
 
         prev = np.arange(n, dtype=np.int64) - 1
         prev[0] = 0
@@ -229,11 +241,16 @@ def train_wxy_v4(
     latent_d: int = 128,
     n_ens: int = 3,
     seed: int = 0,
-) -> Tuple[WXYJEPA, ProprioFusion, TemporalFlowActionHead, Dict[str, float]]:
+    flat_flow: bool = False,
+    old_world_guard: bool = False,
+) -> Tuple[WXYJEPA, ProprioFusion, nn.Module, Dict[str, float]]:
     """端到端联合训练 v4 WXY-JEPA（修复 20x 动作缩放 + 3 集成预测器 + 悲观价值校准 + 1D Temporal Flow）。"""
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
     a_dim = sampler.chunk * 2
+    eff_ens = 1 if old_world_guard else n_ens
+    eff_scale = 20.0 if old_world_guard else 1.0
+    eff_pred_norm = not old_world_guard
 
     m = WXYJEPA(
         cin=6,
@@ -242,10 +259,10 @@ def train_wxy_v4(
         d=latent_d,
         metric="gauge",
         backbone="resnet_spatial",
-        n_ens=n_ens,
-        action_scale=1.0,
-        pred_hidden=256,
-        pred_norm=True,
+        n_ens=eff_ens,
+        action_scale=eff_scale,
+        pred_hidden=192 if old_world_guard else 256,
+        pred_norm=eff_pred_norm,
         with_causal_self=True,
         with_cont_act=True,
         with_quasimetric=True,
@@ -256,15 +273,18 @@ def train_wxy_v4(
     ).to(device)
     m.no_priv_state = True
     fusion = ProprioFusion(latent_d).to(device)
-    flow_head = TemporalFlowActionHead(
-        z_dim=latent_d,
-        chunk=sampler.chunk,
-        act_dim=2,
-        channels=96,
-        cond_dim=256,
-        time_dim=64,
-        use_goal=False,
-    ).to(device)
+    if flat_flow:
+        flow_head: nn.Module = FlowMatchingActionHead(z_dim=latent_d, a_dim=a_dim, hidden_dim=512).to(device)
+    else:
+        flow_head = TemporalFlowActionHead(
+            z_dim=latent_d,
+            chunk=sampler.chunk,
+            act_dim=2,
+            channels=96,
+            cond_dim=256,
+            time_dim=64,
+            use_goal=False,
+        ).to(device)
 
     m_ema = copy.deepcopy(m).eval()
     fusion_ema = copy.deepcopy(fusion).eval()
@@ -368,9 +388,12 @@ def train_wxy_v4(
         l_meaning = l_metric + 1.5 * l_step + 2.0 * F.relu(0.60 - h) ** 2
 
         l_qm = m.quasimetric.contrastive_loss(s_det, s2_t, s_det[perm])
-        l_val = F.smooth_l1_loss(m.value_head(s_det, sg), c1) + m.value_head.pessimistic_loss(
-            p_det, p_neg_det, sg, c2, margin=0.20, neg_weight=0.5
-        )
+        if old_world_guard:
+            l_val = F.smooth_l1_loss(m.value_head(s_det, sg), c1) + F.smooth_l1_loss(m.value_head(p_det, sg), c2)
+        else:
+            l_val = F.smooth_l1_loss(m.value_head(s_det, sg), c1) + m.value_head.pessimistic_loss(
+                p_det, p_neg_det, sg, c2, margin=0.20, neg_weight=0.5
+            )
 
         # 3) 动作头：单峰 l_cont 解耦（不污染主干），多峰 GMM + 1D Temporal Flow 共同塑形
         l_cont = m.cont_act.nll(s_det, (sg - s_det), b["prev_a"], b["a"])
@@ -483,7 +506,7 @@ def _score_with_wxy_ensemble(
 def eval_official_pusht_v4(
     m: WXYJEPA,
     fusion: ProprioFusion,
-    flow_head: TemporalFlowActionHead,
+    flow_head: nn.Module,
     sampler: PushTChunkSamplerV4,
     *,
     modes: List[str],
@@ -492,6 +515,8 @@ def eval_official_pusht_v4(
     n_episodes: int = 50,
     max_steps: int = 300,
     seed_start: int = 1000,
+    flat_flow: bool = False,
+    old_world_guard: bool = False,
 ) -> Dict[str, Dict[str, float]]:
     m_cpu = m.to("cpu").eval()
     fu_cpu = fusion.to("cpu").eval()
@@ -500,6 +525,9 @@ def eval_official_pusht_v4(
     hw = sampler.crop_hw
     # Top-16 视觉目标潜态均值（零推手位置偏置）
     s_g = m_cpu.enc_t(sampler.global_goal_obs_batch).mean(dim=0, keepdim=True)
+    flow_solver = "euler" if flat_flow else "heun"
+    flow_steps = 10 if flat_flow else 5
+    flow_noise = 1.0 if (flat_flow or old_world_guard) else 0.85
 
     out: Dict[str, Dict[str, float]] = {}
     for mode in modes:
@@ -539,9 +567,13 @@ def eval_official_pusht_v4(
                     logits, means, _ = m_cpu.proposal(s, s_g)
                     chosen = means[0, int(logits[0].argmax())].clamp(-1.0, 1.0)
                 elif mode == "flow_direct":
-                    chosen = f_cpu.sample(s, s_g, n_samples=1, n_steps=5, u_max=1.0, solver="heun", noise_scale=0.85)[0, 0]
+                    chosen = f_cpu.sample(
+                        s, s_g, n_samples=1, n_steps=flow_steps, u_max=1.0, solver=flow_solver, noise_scale=flow_noise
+                    )[0, 0]
                 elif mode == "flow_te":
-                    chosen = f_cpu.sample(s, s_g, n_samples=1, n_steps=5, u_max=1.0, solver="heun", noise_scale=0.85)[0, 0]
+                    chosen = f_cpu.sample(
+                        s, s_g, n_samples=1, n_steps=flow_steps, u_max=1.0, solver=flow_solver, noise_scale=flow_noise
+                    )[0, 0]
                     # 相似度门控时序集成：仅同模态平滑融合，双模态切换时绝不做均值折中
                     if prev_tail is not None:
                         cur_seq = chosen.view(chunk, 2).clone()
@@ -557,9 +589,15 @@ def eval_official_pusht_v4(
                     chosen = cands[best_i]
                 elif mode == "wxy_flow_guarded":
                     raw_cands = f_cpu.sample(
-                        s, s_g, n_samples=16, n_steps=5, u_max=1.0, solver="heun", noise_scale=0.80
+                        s,
+                        s_g,
+                        n_samples=16,
+                        n_steps=flow_steps,
+                        u_max=1.0,
+                        solver=flow_solver,
+                        noise_scale=1.0 if old_world_guard else 0.80,
                     )[0]
-                    cands = filter_in_manifold(raw_cands, keep_k=8, knn=4)
+                    cands = raw_cands if old_world_guard else filter_in_manifold(raw_cands, keep_k=8, knn=4)
                     best_i = _score_with_wxy_ensemble(
                         m_cpu, s, s_g, alpha, cands, prev_tail=prev_tail, exec_steps=mode_exec, chunk=chunk
                     )
@@ -629,12 +667,25 @@ def main() -> None:
     ap.add_argument("--n_ens", type=int, default=3)
     ap.add_argument("--eval_eps", type=int, default=50)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--ablate_truncate_ep", action="store_true")
+    ap.add_argument("--ablate_short_chunk", action="store_true")
+    ap.add_argument("--ablate_flat_flow", action="store_true")
+    ap.add_argument("--ablate_world_guard", action="store_true")
     ap.add_argument("--out", default="results/bench_gym_pusht_v4_s0.json")
     args = ap.parse_args()
+    if args.ablate_short_chunk:
+        args.chunk = 8
+        args.exec_steps = 4
 
     t_load = time.perf_counter()
     data = load_lerobot_pusht()
-    sampler = PushTChunkSamplerV4(data, chunk=args.chunk, exec_steps=args.exec_steps, crop_hw=84)
+    sampler = PushTChunkSamplerV4(
+        data,
+        chunk=args.chunk,
+        exec_steps=args.exec_steps,
+        crop_hw=84,
+        truncate_ep=args.ablate_truncate_ep,
+    )
     print(
         f"[data] lerobot/pusht loaded in {time.perf_counter() - t_load:.1f}s "
         f"(valid_chunks={len(sampler.valid)}, top16_goals={len(sampler.global_goal_obs_batch)})",
@@ -650,6 +701,8 @@ def main() -> None:
         latent_d=args.latent_d,
         n_ens=args.n_ens,
         seed=args.seed,
+        flat_flow=args.ablate_flat_flow,
+        old_world_guard=args.ablate_world_guard,
     )
     n_params = (
         sum(p.numel() for p in m.parameters())
@@ -657,7 +710,7 @@ def main() -> None:
         + sum(p.numel() for p in flow_head.parameters())
     )
 
-    modes = ["bc_gaussian", "gmm_direct", "flow_direct", "flow_te", "wxy_gmm_guarded", "wxy_flow_guarded"]
+    modes = ["gmm_direct", "flow_direct", "wxy_gmm_guarded", "wxy_flow_guarded"]
     eval_res = eval_official_pusht_v4(
         m,
         fusion,
@@ -667,6 +720,8 @@ def main() -> None:
         chunk=args.chunk,
         exec_steps=args.exec_steps,
         n_episodes=args.eval_eps,
+        flat_flow=args.ablate_flat_flow,
+        old_world_guard=args.ablate_world_guard,
     )
 
     payload = {
