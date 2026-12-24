@@ -20,10 +20,22 @@
 
 ---
 
-> **🔥 What's New in v1.5.3 (Dec 2026)**
+> **🔥 What's New in v2.1 / v4–v6 (Dec 2026 — External Robotics Benchmarks)**
+> - **Official `gym_pusht/PushT-v0` (206 human demos, 3-seed, `8.14M` from scratch, zero pretraining)**: With `chunk=8, exec=4` + `ResNetSpatialBackbone` + `TemporalFlowActionHead` (1D U-Net + Heun-5) + 3-member pessimistic WXY guard, **`flow_direct` reaches `0.967 ± 0.003` reward** (`90.0% ± 2.0%` `Succ≥0.95`, `145 Hz` CPU), **`wxy_flow_guarded` sets the highest 3-seed success rate at `91.3% ± 7.0%`** (`98% / 84% / 92%`, `86 Hz` CPU), and **`wxy_gmm_guarded` hits `0.938 ± 0.021` / `86.7% ± 3.1%`** (`+4.7%` over `gmm_direct`, 3/3 seeds ≥, `267 Hz` CPU). Full 4-way Leave-One-Out ablation in [`docs/experiments.md`](docs/experiments.md) §14.
+> - **Official 3D MuJoCo 14-DoF `gym_aloha/AlohaTransferCube-v0` (50 human demos)**:
+>   - From-scratch `88×120` (`11.79M`, 3-seed): **`50.7% ± 12.1%`** full bimanual cube transfer (`88.0%` lift) at `exec=24`.
+>   - **ImageNet-1K pretrained `PretrainedResNetSpatialBackbone`** (`resnet18_spatial`: `FrozenBatchNorm2d` + dual-scale `layer3/layer4` SpatialSoftmax, `160×216`, **`18.80M` deploy params**, 4.3× smaller than ~80M ACT): strictly frame-matched (`57.6 epochs`, seed 0) lifts **`flow_e24` from `30% → 66.0%`** (`+36%` / 2.2×, `MaxR=3.16`, `62.5 Hz` CPU), `gmm_te` Lift to **`92.0%`**, and `wxy_gmm_te (p≥0.25)` to **`48.0%`** (`90%` Lift, `152 Hz` CPU).
+> - **Unified Cross-Domain Replanning Window**: PushT (`10 Hz`, `exec=4` = `0.40 s`) and ALOHA (`50 Hz`, `exec=24` = `0.48 s`) independently converge to the same **`0.40–0.48 s`** physical execution horizon.
+> - **Core Library (`22/22 pytest` passing)**: Pluggable `ResNetSpatialBackbone`, `PretrainedResNetSpatialBackbone`, `TemporalFlowActionHead`, `GoalValueHead.pessimistic_loss`, and `filter_in_manifold`.
+
+<details>
+<summary>Previous release highlights (v1.5.3)</summary>
+
 > - **Zero-Privilege Pure Tri-Source Breakthrough on PushT 96×96 (`--no_priv_state --causal_self`)**: With **zero ground-truth state labels** and **zero scripted-expert intent BC**, `ρ_wxy` jumps from `−0.037 → +0.506`, `κ_leak` drops from `0.599 → 0.388`, and Form-in-the-loop `guarded_sigma` jumps **3.9×** (`0.156 → 0.606`, independent seed-456 eval **`0.680`**), beating `greedy_wxy` on all 3 seeds.
 > - **Fallible Meaning & Matter Resistance (`--ens 3 --eval_failure`)**: 3-member bootstrap ensemble + Matter/Form residuals achieve monotonic Risk-Coverage (`0.92 → 0.97`, `fail_AUROC = 0.75`) and **100% automatic abstention (`AUROC = 1.00`)** on 25% occluded/noisy observations and physically infeasible goals.
 > - **Honest Falsification Audit**: Published shuffled-`do` ablation (`guarded: 0.667 → 0.383`), held-out seeds 3–5 (`0.494–0.506`), FSQ codebook perplexity/equivalence metrics, and a one-command [`scripts/aggregate_results.py`](scripts/aggregate_results.py) aggregator.
+
+</details>
 
 ![WXY-JEPA v1.5.3 Tri-Source Results](docs/assets/tri_source_results.png)
 
@@ -88,6 +100,22 @@ Meaning d_g(s, ŝ; g)  +  INTACT G_η(do | z, g)  +  SADL  +  Roll-JEPA  ──�
 ```
 
 ## Results at a glance
+
+### External Robotics Benchmarks (Official Gymnasium / MuJoCo, CPU inference)
+
+Full protocols, 4-way Leave-One-Out ablations, and seed-level JSONs: [`docs/experiments.md`](docs/experiments.md) §14–15 & [`results/`](results/).
+
+| Benchmark (Online Eval: 50 eps/seed) | Backbone / Deploy Params | Policy | Primary Metric ↑ | Success Rate ↑ | CPU P50 (ms / Hz) | Script |
+|---|---|---|---:|---:|---:|---|
+| **`gym_pusht/PushT-v0`** (206 demos, 3-seed, `8/4`) | `resnet_spatial` (`8.14M`, scratch) | `flow_direct` (1D U-Net + Heun-5) | **`0.967 ± 0.003`** R | `90.0% ± 2.0%` (`≥0.95`) | `6.89 ms` (`145 Hz`) | [`bench_gym_pusht_v4.py`](scripts/bench_gym_pusht_v4.py) |
+| **`gym_pusht/PushT-v0`** (206 demos, 3-seed, `8/4`) | `resnet_spatial` (`8.14M`, scratch) | **`wxy_flow_guarded`** (k-NN + 3-ens) | `0.957 ± 0.039` R | **`91.3% ± 7.0%`** (`98%/84%/92%`) | `11.70 ms` (`86 Hz`) | [`bench_gym_pusht_v4.py`](scripts/bench_gym_pusht_v4.py) |
+| **`gym_pusht/PushT-v0`** (206 demos, 3-seed, `8/4`) | `resnet_spatial` (`8.14M`, scratch) | `wxy_gmm_guarded` (3-ens WXY) | `0.938 ± 0.021` R | `86.7% ± 3.1%` (3/3 ≥ direct) | `3.74 ms` (`267 Hz`) | [`bench_gym_pusht_v4.py`](scripts/bench_gym_pusht_v4.py) |
+| **`gym_aloha/AlohaTransferCube-v0`** (50 demos, 3-seed, `88×120`) | `resnet_spatial` (`11.79M`, scratch) | `wxy_flow_e24` / `flow_e24` | `2.85` MaxR (`88.0%` Lift) | `50.7% ± 12.1%` (`r≥4`) | `8.7–20.8 ms` (`48–115 Hz`) | [`bench_gym_aloha_v4.py`](scripts/bench_gym_aloha_v4.py) |
+| **`gym_aloha/AlohaTransferCube-v0`** (50 demos, seed 0, `160×216`) | `resnet_spatial` (`13.3M`, scratch) | `flow_e24` / `wxy_flow_e24` | `1.94–2.00` MaxR (`64%` Lift) | `30.0%` / `32.0%` (overfit boundary) | `14.2–33.7 ms` (`30–71 Hz`) | [`bench_gym_aloha_v5.py`](scripts/bench_gym_aloha_v5.py) |
+| **`gym_aloha/AlohaTransferCube-v0`** (50 demos, seed 0, `160×216`) | **`resnet18_spatial`** (**`18.80M`** deploy, ImageNet) | **`flow_e24`** (`exec=24`, Heun-5) | **`3.16 ± 1.21`** MaxR (`84%` Lift) | **`66.0%`** (**`+36%` / 2.2×** vs v5) | **`15.99 ms` (`62.5 Hz`)** | [`bench_gym_aloha_v6_pretrained.py`](scripts/bench_gym_aloha_v6_pretrained.py) |
+| **`gym_aloha/AlohaTransferCube-v0`** (50 demos, seed 0, `160×216`) | **`resnet18_spatial`** (**`18.80M`** deploy, ImageNet) | `wxy_gmm_te` (`p≥0.25` + TE) | `2.84` MaxR (**`90%` Lift**) | `48.0%` (`gmm_te`: `46%` / `92%` Lift) | **`6.56 ms` (`152 Hz`)** | [`bench_gym_aloha_v6_pretrained.py`](scripts/bench_gym_aloha_v6_pretrained.py) |
+
+### Built-in 32×32 Pushing Domain (CPU, 3-seed mean ± SD)
 
 All numbers are 3-seed mean ± SD on the 32×32 2D pushing domain (CPU), unless
 noted. Raw files: [`results/`](results/); protocol: [`docs/experiments.md`](docs/experiments.md).
