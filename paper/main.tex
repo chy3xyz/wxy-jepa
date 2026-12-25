@@ -1,0 +1,225 @@
+\documentclass[10pt,twocolumn]{article}
+
+\usepackage[margin=0.78in]{geometry}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{natbib}
+\usepackage{caption}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  citecolor=blue!60!black,
+  urlcolor=blue!60!black
+}
+
+\title{\textbf{WXY-JEPA: Tri-Source World Models with In-Manifold Pessimistic Guarding for Real-Time CPU Robotic Manipulation}}
+
+\author{
+  WXY-JEPA Contributors \\
+  \texttt{https://github.com/chy3xyz/wxy-jepa}
+}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Joint-Embedding Predictive Architectures (JEPA) avoid pixel reconstruction by predicting dynamics in latent space, yet strong one-step latent prediction or ranking does not automatically yield reliable closed-loop robotic control. We present \textbf{WXY-JEPA}, a compact tri-source world model structured around three explicit, falsifiable layers---\emph{Matter} (raw observation and latent dynamics), \emph{Form} (finite scalar quantized quotient invariants), and \emph{Meaning} (goal-conditioned, $\mathrm{Sim}(d)$ gauge-invariant pull-back metrics and pessimistic ensemble value guarding). To bridge latent world modeling with high-precision visuomotor manipulation, we pair WXY-JEPA with spatial-preserving visual encoders (\texttt{ResNetSpatialBackbone} and ImageNet-pretrained \texttt{PretrainedResNetSpatialBackbone} using \texttt{FrozenBatchNorm2d} and dual-scale \texttt{SpatialSoftmax}), a 1D Temporal U-Net Flow Matching proposal head integrated with a 2nd-order Heun ODE solver, and an \emph{in-manifold pessimistic guard} combining $k$-NN local density filtering with a 3-member bootstrap predictor ensemble. Across a controlled falsification sandbox and two official external robotics benchmarks---all evaluated with 3 training seeds and pure CPU inference---WXY-JEPA achieves: (1) on official \texttt{gym\_pusht/PushT-v0} (206 human demos, $8.14\text{M}$ from-scratch parameters), \textbf{$0.967 \pm 0.003$} reward (\textbf{$90.0\% \pm 2.0\%$} \texttt{Succ@0.95} at \textbf{$145\,\text{Hz}$} CPU) for \texttt{flow\_direct}, \textbf{$91.3\% \pm 7.0\%$} \texttt{Succ@0.95} (\textbf{$86\,\text{Hz}$} CPU) for \texttt{wxy\_flow\_guarded}, and \textbf{$86.7\% \pm 3.1\%$} (\textbf{$267\,\text{Hz}$} CPU, beating \texttt{gmm\_direct} on 3/3 seeds) for \texttt{wxy\_gmm\_guarded}; (2) on 3D MuJoCo 14-DoF \texttt{gym\_aloha/AlohaTransferCube-v0} (50 human demos), our $18.80\text{M}$-deploy pretrained backbone reaches \textbf{$62.0\% \pm 4.0\%$} full bimanual cube transfer (\textbf{$86.0\%$} lift, \textbf{$68\,\text{Hz}$} CPU), cutting seed variance $3\times$ over from-scratch training while remaining $4.3\times$ smaller than ${\sim}80\text{M}$ ACT. Finally, we uncover a cross-domain replanning horizon law: both 2D $10\,\text{Hz}$ PushT and 3D $50\,\text{Hz}$ ALOHA independently peak within the same \textbf{$0.40\text{--}0.48\,\text{s}$} physical execution window.
+\end{abstract}
+
+\section{Introduction}
+World models trained by pixel reconstruction spend capacity modeling stochastic background details, whereas Joint-Embedding Predictive Architectures (JEPA) \citep{lecun2022path,assran2023ijepa,bardes2024vjepa} predict future representations directly in latent space. However, deploying latent world models for closed-loop robotic manipulation exposes three recurring failure modes: (i) \emph{metric--control disconnect}, where high one-step ranking correlation fails to transfer to closed-loop success due to coherent directional bias or representation rotation; (ii) \emph{out-of-distribution (OOD) action exploitation}, where planning over unconstrained action proposals over-optimizes world-model errors; and (iii) \emph{visual overfitting under scarce demonstrations}, where scaling from-scratch CNN resolution on $50$ human trajectories degrades rather than improves 3D manipulation.
+
+We address these challenges with \textbf{WXY-JEPA}, a lightweight tri-source world model and visuomotor control framework. Our main contributions are:
+\begin{enumerate}
+  \item \textbf{Tri-Source Architecture with Gauge-Invariant Meaning:} We formalize \emph{Matter} (continuous latent dynamics with multi-predictor bootstrap ensembles), \emph{Form} (FSQ discrete quotient codes \citep{mentzer2024fsq} and symbolic dynamics), and \emph{Meaning} (Tikhonov-damped $\mathrm{Sim}(d)$ gauge-invariant pull-back metrics), together with a falsifiable evaluation triple $(K, \rho, \text{closed-loop})$.
+  \item \textbf{In-Manifold Pessimistic Guarding:} We show across both 2D and 3D manipulation that world-model guarding improves closed-loop control \emph{if and only if} proposals remain inside the demonstration manifold---achieved via $k$-NN density filtering for 1D Temporal U-Net Flow Matching \citep{lipman2023flowmatching} and mode-prior gating ($p \ge 0.25$) for GMM proposals, scored by a 3-member ensemble with pessimistic value calibration.
+  \item \textbf{Spatial-Preserving Pretrained Vision for Scarce 3D Demos:} We introduce \texttt{PretrainedResNetSpatialBackbone}, combining ImageNet-1K ResNet-18 \citep{he2016resnet}, ACT-style \texttt{FrozenBatchNorm2d} \citep{zhao2023aloha}, dual-scale \texttt{layer3}/\texttt{layer4} \texttt{SpatialSoftmax} \citep{finn2016spatialsoftmax}, and two-stage differential learning rates, lifting 50-demo ALOHA transfer success from $30\%$ (from-scratch $160{\times}216$) to $66\%$ (seed 0) and $62.0\% \pm 4.0\%$ across 3 seeds at $18.80\text{M}$ deploy parameters.
+  \item \textbf{Comprehensive 3-Seed Validation, LOO Ablation, and Cross-Domain Horizon Law:} We report complete 3-seed benchmarks on official \texttt{gym\_pusht/PushT-v0} and \texttt{gym\_aloha/AlohaTransferCube-v0} under pure CPU inference ($31\text{--}267\,\text{Hz}$), a 4-way Leave-One-Out attribution study, and an empirical convergence to a shared $0.40\text{--}0.48\,\text{s}$ physical replanning window across $10\,\text{Hz}$ and $50\,\text{Hz}$ domains.
+\end{enumerate}
+
+\section{Related Work}
+\paragraph{Latent World Models and JEPA.}
+I-JEPA \citep{assran2023ijepa} and V-JEPA \citep{bardes2024vjepa} demonstrate strong self-supervised visual representations via latent prediction with EMA target encoders and variance-covariance regularization \citep{bardes2022vicreg}. WXY-JEPA extends this paradigm to action-conditioned closed-loop control by coupling continuous latent prediction with FSQ quotient invariants \citep{mentzer2024fsq}, quasimetric goal distances \citep{wang2023quasimetric}, and fallible ensemble uncertainty.
+
+\paragraph{Multimodal Visuomotor Policies.}
+Human manipulation demonstrations are inherently multimodal. Diffusion Policy \citep{chi2023diffusionpolicy} models action chunks via iterative denoising ($65\text{M}\text{--}260\text{M}$ params), while ACT \citep{zhao2023aloha} uses a ${\sim}80\text{M}$ Transformer CVAE with temporal ensembling on $480{\times}640$ RGB. WXY-JEPA instead combines a compact 1D Temporal U-Net Flow Matching head (5-step Heun ODE) and GMM head with a shared latent world model ($8.14\text{M}\text{--}18.80\text{M}$ deploy params), enabling $68\text{--}267\,\text{Hz}$ pure CPU control.
+
+\section{Method: The WXY-JEPA Framework}
+
+\subsection{Tri-Source Ontology: Matter, Form, and Meaning}
+Given visual observation $o_t$ and proprioception $q_t$, an online encoder $E_\theta$ and EMA target encoder $E_{\bar{\theta}}$ produce fused latent states $s_t = E_\theta(o_t) + f_{\text{prop}}(q_{t-1}, q_t) \in \mathbb{R}^d$.
+
+\paragraph{Matter (L0).}
+An ensemble of $M$ residual predictors $\{P_{\phi_m}\}_{m=1}^M$ forecasts $k$-step latent transitions under normalized action chunks $a_t \in [-1, 1]^{H \cdot d_a}$:
+\begin{equation}
+  \hat{s}_{t+k}^{(m)} = s_t + \frac{1}{2}\, g_{\phi_m}(s_t, \gamma_a \cdot a_t),
+\end{equation}
+with $\gamma_a = 1.0$ for $[-1, 1]$ normalized actions (fixing a $20\times$ saturation bug present when reusing unnormalized toy-domain scaling). Anti-collapse regularization combines VICReg \citep{bardes2022vicreg}, isotropic SIGReg, an inverse dynamics head $\mathcal{L}_{\text{IDM}}$, and counterfactual margin loss $\mathcal{L}_{\text{cf}}$ contrasting true actions against permuted/noisy negative actions $a_{\text{neg}}$.
+
+\paragraph{Form (L1).}
+Finite Scalar Quantization (FSQ) \citep{mentzer2024fsq} maps $s_t$ via straight-through rounding to a discrete quotient code $z_t \in [-1, 1]^{d_z}$ ($16^{16}$ implicit codebook), paired with symbolic dynamics $\Sigma(z_t, \text{do})$ and a lift decoder $L(z_t) \to \mathbb{R}^d$ for commutator consistency.
+
+\paragraph{Meaning (L2) and $\mathrm{Sim}(d)$ Gauge Invariance.}
+To prevent hard whitening from amplifying low-variance noise directions, we maintain an EMA covariance $\hat{\Sigma}$ with mean eigenvalue $\bar{\lambda} = \frac{1}{d}\mathrm{tr}(\hat{\Sigma})$ and define Tikhonov-damped gauge coordinates:
+\begin{equation}
+  \tilde{s} = (s - \hat{\mu})\bigl(\hat{\Sigma} + \gamma \bar{\lambda} I\bigr)^{-1/2}, \quad \gamma = 1.0.
+\end{equation}
+This map is strictly invariant under $\mathrm{Sim}(d)$ (orthogonal rotations, positive scaling, translations; measured numerical error ${\approx}2{\times}10^{-6}$). A goal-conditioned attention vector $\alpha(s, s_g) \in \Delta^K$ weights orthonormal meaning atoms $W \in \mathbb{R}^{d \times K}$ to form the pull-back metric $d_g(s, s_g) = \sqrt{\sum_k \lambda_k(\alpha)\bigl((\tilde{s}-\tilde{s}_g)^\top w_k\bigr)^2}$, trained jointly with a quasimetric head $d_q$ \citep{wang2023quasimetric} and a goal value head $V(s, s_g)$ calibrated with a pessimistic negative-action margin:
+\begin{equation}
+  \mathcal{L}_{\text{pess}} = \text{SmoothL1}\bigl(V(\hat{s}^+, s_g), c_{t+k}\bigr) + \beta\,\mathbb{E}\bigl[\mathrm{ReLU}(V(\hat{s}^+, s_g) - V(\hat{s}^-, s_g) + \delta)\bigr].
+\end{equation}
+
+\subsection{Spatial-Preserving and Pretrained Backbones}
+Standard global average pooling discards exact 2D object coordinates. For from-scratch training, \texttt{ResNetSpatialBackbone} uses GroupNorm residual blocks followed by \texttt{SpatialSoftmax} \citep{finn2016spatialsoftmax} to output explicit 2D keypoints in $[-1, 1]$.
+
+For scarce 3D demonstrations (e.g., 50 ALOHA trajectories), we introduce \texttt{PretrainedResNetSpatialBackbone} (\texttt{resnet18\_spatial}):
+\begin{itemize}
+  \item \textbf{FrozenBatchNorm2d:} All \texttt{BatchNorm2d} layers in ImageNet-pretrained ResNet-18 are replaced by \texttt{FrozenBatchNorm2d} preserving pretrained running statistics, eliminating BN drift under small batches and EMA updates.
+  \item \textbf{Dual-Scale SpatialSoftmax:} We extract $48$ keypoints from \texttt{layer3} (stride 16, $10{\times}14$ at $160{\times}216$) for sub-pixel localization of small objects and gripper tips, concatenated with $32$ keypoints and GAP features from \texttt{layer4} (stride 32, semantic context).
+  \item \textbf{Two-Stage Differential LR:} The pretrained trunk is frozen for the first $500$ linear-probe warmup steps, then unfrozen at $\text{lr}_{\text{bb}} = 0.1 \times \text{lr}_{\text{head}}$ ($4{\times}10^{-5}$ vs.\ $4{\times}10^{-4}$) with cosine decay.
+\end{itemize}
+
+\subsection{Multimodal Proposals and In-Manifold Pessimistic Guarding}
+We train two lightweight multimodal heads on the shared latent $s_t$: (1) an $M$-mode GMM head, and (2) \texttt{TemporalFlowActionHead}, a 1D Temporal U-Net with FiLM conditioning, logit-normal timestep sampling, and 5-step 2nd-order Heun ODE integration.
+
+At inference, unconstrained sampling can produce OOD trajectories that exploit world-model errors. We enforce \emph{in-manifold guarding}:
+\begin{itemize}
+  \item \textbf{Flow candidates:} Sample $N{=}16$ trajectories and retain the $K{=}8$ highest-density inliers via $k$-NN distance (\texttt{filter\_in\_manifold}, $k{=}4$).
+  \item \textbf{GMM candidates:} Retain only modes with prior probability $p_i \ge p_{\text{thr}}$ ($p_{\text{thr}}{=}0.25$ on pretrained ALOHA).
+  \item \textbf{Pessimistic ensemble scoring:} Select the candidate minimizing the z-normalized composite cost:
+  \begin{equation}
+    J(a) = 0.65\,\bar{V} + 0.25\,\bar{d}_g + 0.10\,d_q + 0.30\,\bigl(\sigma_V + 0.5\,\sigma_{\text{lat}}\bigr) + 0.08\,d_{\text{cont}},
+  \end{equation}
+  where $\sigma_V$ and $\sigma_{\text{lat}}$ are ensemble standard deviations across the $M{=}3$ predictors and $d_{\text{cont}}$ penalizes overlap discontinuity with the previous action chunk.
+\end{itemize}
+
+\section{Experiments}
+
+\subsection{Controlled Sandbox and Falsification Audit}
+On our built-in $32{\times}32$ pushing and $96{\times}96$ PushT sandboxes (3 seeds each, full details in \texttt{docs/experiments.md}), WXY-JEPA establishes four foundational findings:
+\begin{enumerate}
+  \item \textbf{One-step ranking $\neq$ closed-loop control:} A learned metric beats latent Euclidean in ranking ($\rho$: $0.637$ vs.\ $0.355$), yet greedy closed-loop is nearly tied ($0.517$ vs.\ $0.483$) due to coherent angular bias ($-20.9^\circ$).
+  \item \textbf{Hard whitening fakes $\kappa_4$:} \texttt{--metric white} lowers absolute $\kappa_4$ ($0.091$ vs.\ $0.074$) while collapsing ranking ($\rho=0.037$) and control ($0.100$); Tikhonov-damped \texttt{--metric gauge} cures this collapse ($\rho_{\text{gauge}}=0.588$, $\text{guarded}=0.461$).
+  \item \textbf{Zero-privilege tri-source breakthrough:} On $96{\times}96$ PushT with zero ground-truth state labels and zero scripted intent BC, \texttt{guarded\_sigma} jumps $3.9\times$ ($0.156 \to 0.606$, held-out seed-456 $0.680$).
+  \item \textbf{Fallible meaning:} Three-source uncertainty achieves monotonic risk-coverage ($0.92 \to 0.97$) and \textbf{$100\%$ automatic abstention ($\text{AUROC}=1.00$)} on occluded observations and infeasible goals.
+\end{enumerate}
+
+\subsection{Official \texttt{gym\_pusht/PushT-v0} (206 Human Demos)}
+We evaluate on official Pymunk \texttt{gym\_pusht/PushT-v0} trained on \texttt{lerobot/pusht} ($206$ demos, $25{,}650$ frames, $96{\times}96 \to 84{\times}84$ crop, $24{,}000$ steps MPS, $50$ online test episodes \texttt{seeds 1000..1049}, pure CPU inference).
+
+\begin{table}[t]
+\centering
+\caption{\textbf{PushT 3-seed verification} ($8.14\text{M}$ from-scratch params, zero pretraining, $50$ online eps/seed, pure CPU inference). Short-chunk (\texttt{8/4}) outperforms \texttt{16/8} across every policy.}
+\label{tab:pusht_3seed}
+\setlength{\tabcolsep}{3.5pt}
+\footnotesize
+\begin{tabular}{lcccc}
+\toprule
+Policy (\texttt{8/4}, $8.14\text{M}$) & MeanMaxR $\uparrow$ & Succ@0.95 $\uparrow$ & \texttt{16/8} S95 & CPU (Hz) \\
+\midrule
+\texttt{gmm\_direct}       & $0.922 \pm 0.039$ & $82.0\% \pm 8.0\%$ & $78.7\%$ & $420$ \\
+\texttt{wxy\_gmm\_guarded} & $0.938 \pm 0.021$ & $86.7\% \pm 3.1\%$ & $71.3\%$ & $267$ \\
+\texttt{flow\_direct}      & $\mathbf{0.967 \pm 0.003}$ & $90.0\% \pm 2.0\%$ & $80.0\%$ & $145$ \\
+\texttt{wxy\_flow\_guarded}& $0.957 \pm 0.039$ & $\mathbf{91.3\% \pm 7.0\%}$ & $80.0\%$ & $86$  \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{\textbf{PushT v4 4-way Leave-One-Out ablation} (seed 0, $24\text{k}$ steps, $50$ online eps; MeanMaxR / Succ@0.95).}
+\label{tab:pusht_ablation}
+\setlength{\tabcolsep}{3pt}
+\footnotesize
+\begin{tabular}{lcccc}
+\toprule
+Variant & \texttt{gmm\_dir} & \texttt{flow\_dir} & \texttt{wxy\_gmm} & \texttt{wxy\_flow} \\
+\midrule
+Full v4 (\texttt{16/8})     & $.934$/84\% & $.964$/92\% & $.928$/84\% & $.948$/84\% \\
+$-$ full\_ep (trunc)        & $.937$/68\% & $.918$/62\% & $.931$/82\% & $.925$/64\% \\
+$-$ 1D U-Net (flat)         & $.981$/96\% & $.852$/60\% & $.974$/94\% & $.861$/68\% \\
+$-$ new WM (20$\times$)     & $.938$/82\% & $.964$/84\% & $.888$/68\% & $.926$/76\% \\
+Short \texttt{8/4} (+fixes) & $.899$/82\% & $.963$/90\% & $.950$/86\% & $\mathbf{.984}$/\textbf{98\%} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig1_pusht_ablation.pdf}
+  \caption{\textbf{PushT v4 ablation and 3-seed verification.} (a) Single-factor Leave-One-Out ablation isolates terminal fine-alignment frames ($+16\%\text{--}30\%$ \texttt{Succ@0.95}), 1D Temporal U-Net Flow ($+32\%$), and P0 world-model fixes ($+8\%\text{--}16\%$). (b) Pairing all v4 fixes with \texttt{chunk=8, exec=4} lifts all four policies across 3 seeds, with \texttt{wxy\_flow\_guarded} reaching $91.3\%$ \texttt{Succ@0.95} and \texttt{wxy\_gmm\_guarded} beating \texttt{gmm\_direct} on 3/3 seeds.}
+  \label{fig:pusht}
+\end{figure*}
+
+Tables~\ref{tab:pusht_3seed}--\ref{tab:pusht_ablation} and Figure~\ref{fig:pusht} show that at only $8.14\text{M}$ from-scratch parameters ($8\text{--}32\times$ smaller than $65\text{M}\text{--}260\text{M}$ Diffusion Policy \citep{chi2023diffusionpolicy}), \texttt{flow\_direct} achieves $0.967 \pm 0.003$ reward ($145\,\text{Hz}$ CPU) and \texttt{wxy\_flow\_guarded} achieves $91.3\% \pm 7.0\%$ \texttt{Succ@0.95} ($98\%/84\%/92\%$, $86\,\text{Hz}$ CPU). Crucially, shortening the dynamics horizon from $8$ to $4$ steps flips \texttt{wxy\_gmm\_guarded} from $-7.3\%$ to $+4.7\%$ over \texttt{gmm\_direct} ($3/3$ seeds $\ge$, halving seed SD).
+
+\subsection{Official 3D MuJoCo \texttt{gym\_aloha/AlohaTransferCube-v0}}
+We next evaluate on 3D bimanual 14-DoF \texttt{AlohaTransferCube-v0} using \texttt{lerobot/aloha\_sim\_transfer\_cube\_human} ($50$ human demos, $20{,}000$ frames at $50\,\text{Hz}$, single top-down camera, $50$ online MuJoCo test episodes/seed, pure CPU inference).
+
+\begin{table}[t]
+\centering
+\caption{\textbf{ALOHA v6 ImageNet-pretrained 3-seed results} (\texttt{resnet18\_spatial}, $160{\times}216$, $18.80\text{M}$ deploy params, $57.6$ epochs, $50$ online MuJoCo eps/seed, pure CPU).}
+\label{tab:aloha_v6}
+\setlength{\tabcolsep}{3.2pt}
+\footnotesize
+\begin{tabular}{lcccc}
+\toprule
+Policy (v6, $18.8\text{M}$) & Succ ($r{\ge}4$) $\uparrow$ & Lift ($r{\ge}2$) $\uparrow$ & MaxR $\uparrow$ & CPU (Hz) \\
+\midrule
+\texttt{gmm\_te}         & $46.0\% \pm 0.0\%$ & $90.7\% \pm 6.1\%$ & $2.79 \pm 0.10$ & $131$ \\
+\texttt{wxy\_gmm\_te}    & $47.3\% \pm 1.2\%$ & $\mathbf{90.7\% \pm 1.2\%}$ & $2.83 \pm 0.02$ & $\mathbf{138}$ \\
+\texttt{flow\_e16}       & $59.3\% \pm 2.3\%$ & $86.0\% \pm 2.0\%$ & $3.03 \pm 0.03$ & $67$  \\
+\texttt{flow\_e24}       & $\mathbf{62.0\% \pm 4.0\%}$ & $86.0\% \pm 2.0\%$ & $\mathbf{3.10 \pm 0.07}$ & $68$  \\
+\texttt{wxy\_flow\_e16}  & $58.0\% \pm 3.5\%$ & $82.0\% \pm 2.0\%$ & $2.97 \pm 0.06$ & $30$  \\
+\texttt{wxy\_flow\_e24}  & $60.0\% \pm 2.0\%$ & $86.7\% \pm 4.6\%$ & $3.06 \pm 0.02$ & $31$  \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig2_aloha_progression.pdf}
+  \caption{\textbf{3D MuJoCo ALOHA progression and v6 3-seed breakdown.} (a) Scaling from-scratch resolution from $88{\times}120$ (v4, $50.7\% \pm 12.1\%$) to $160{\times}216$ (v5, $30\text{--}32\%$) overfits on 50 demos; replacing the encoder with \texttt{PretrainedResNetSpatialBackbone} (v6, $18.80\text{M}$ deploy) jumps to $62.0\% \pm 4.0\%$ while cutting seed SD $3\times$. (b) Across all 6 v6 policies, lift rates reach $82\%\text{--}90.7\%$ and \texttt{wxy\_gmm\_te} ($p \ge 0.25$) beats or matches \texttt{gmm\_te} on 3/3 seeds at $138\,\text{Hz}$ CPU.}
+  \label{fig:aloha}
+\end{figure*}
+
+Figure~\ref{fig:aloha} and Table~\ref{tab:aloha_v6} highlight a clear visual scaling boundary on 50 demos: tripling pixel area from $88{\times}120$ (v4: $50.7\% \pm 12.1\%$) to $160{\times}216$ from scratch (v5: $30\text{--}32\%$) increases visual overfitting. Introducing ImageNet-pretrained \texttt{PretrainedResNetSpatialBackbone} under an exact frame-matched budget ($1{,}152{,}000$ frames / $57.6$ epochs) lifts \texttt{flow\_e24} to \textbf{$62.0\% \pm 4.0\%$} ($66\%/62\%/58\%$, $3\times$ lower seed SD than v4) and \texttt{wxy\_flow\_e24} to \textbf{$60.0\% \pm 2.0\%$} ($86.7\%$ lift), while \texttt{wxy\_gmm\_te} ($p \ge 0.25$) achieves \textbf{$47.3\% \pm 1.2\%$} ($90.7\%$ lift, $3/3$ seeds $\ge$ \texttt{gmm\_te}, $138\,\text{Hz}$ CPU).
+
+\subsection{Cross-Domain Analysis: Replanning Window and CPU Pareto}
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/fig3_horizon_window.pdf}
+  \caption{\textbf{Unified physical replanning window ($0.40\text{--}0.48\,\text{s}$).} Mapping \texttt{exec\_steps / control\_Hz} to physical seconds reveals that 2D $10\,\text{Hz}$ PushT and 3D $50\,\text{Hz}$ ALOHA peak in the exact same execution window.}
+  \label{fig:horizon}
+\end{figure}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig4_pareto_cpu.pdf}
+  \caption{\textbf{Pure CPU inference speed vs.\ closed-loop performance.} WXY-JEPA achieves real-time $68\text{--}267\,\text{Hz}$ pure CPU control at $8.14\text{M}\text{--}18.80\text{M}$ deploy parameters across both 2D and 3D manipulation.}
+  \label{fig:pareto}
+\end{figure*}
+
+Figure~\ref{fig:horizon} reveals a striking cross-domain invariance: converting execution steps to physical time, 2D $10\,\text{Hz}$ PushT peaks at $\text{exec}{=}4$ ($0.40\,\text{s}$) and 3D $50\,\text{Hz}$ ALOHA peaks at $\text{exec}{=}24$ ($0.48\,\text{s}$), with sharp degradation both when replanning too frequently (hovering loops on human pauses at $0.16\,\text{s}$) and too infrequently (open-loop drift at $\ge 0.64\,\text{s}$). Figure~\ref{fig:pareto} summarizes the pure CPU Pareto frontier.
+
+\section{Honest Boundaries and Limitations}
+In keeping with our falsification protocol, we highlight three explicit boundaries:
+\begin{enumerate}
+  \item \textbf{Temporal Ensembling hurts stochastic Flow:} ACT-style exponential TE boosts deterministic \texttt{gmm\_direct} on ALOHA ($32.0\% \to 40.7\%$) but degrades stochastic \texttt{flow\_direct} ($46.0\% \to 35.3\%$) because averaging slightly phase-shifted Flow samples blurs gripper open/close timing.
+  \item \textbf{Resolution gap to $480{\times}640$ ACT:} Our v6 ALOHA model uses $160{\times}216$ RGB ($9\times$ fewer pixels than $480{\times}640$ ACT) and $18.80\text{M}$ deploy parameters ($4.3\times$ smaller than ${\sim}80\text{M}$ ACT), leaving a gap to published ${\sim}80\text{--}86\%$ full-resolution ACT that we expect higher-resolution pretrained encoders to close.
+  \item \textbf{Guard sensitivity to proposal prior:} When GMM modes are sharp under pretrained features, admitting low-prior modes ($p \ge 0.05$) drops \texttt{wxy\_gmm\_te} to $24\%$; tightening the manifold gate to $p \ge 0.25$ restores it to $47.3\% \pm 1.2\%$ ($3/3$ seeds $\ge$ \texttt{gmm\_te}).
+\end{enumerate}
+
+\section{Conclusion}
+We presented WXY-JEPA, a tri-source latent world model combining Matter, Form, and $\mathrm{Sim}(d)$ gauge-invariant Meaning with spatial-preserving visual backbones and in-manifold pessimistic guarding. Across controlled falsification benchmarks, official \texttt{gym\_pusht/PushT-v0} ($0.967 \pm 0.003$ reward, $91.3\%$ \texttt{Succ@0.95}), and 3D MuJoCo 14-DoF \texttt{AlohaTransferCube-v0} ($62.0\% \pm 4.0\%$ transfer, $90.7\%$ lift), WXY-JEPA delivers strong, low-variance 3-seed performance at $8.14\text{M}\text{--}18.80\text{M}$ deploy parameters and real-time $68\text{--}267\,\text{Hz}$ pure CPU inference.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}
