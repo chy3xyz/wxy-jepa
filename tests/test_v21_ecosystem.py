@@ -15,6 +15,9 @@ from wxyjepa import (
     GoalValueHead,
     ModelConfig,
     MultiStepLatentMPC,
+    OnlineInputStatAligner,
+    OnlineTransitionBuffer,
+    OnlineWorldModelAdapter,
     PatchViTBackbone,
     PlanConfig,
     PretrainedResNetSpatialBackbone,
@@ -341,6 +344,76 @@ def test_continuous_form_layer_and_multistep_latent_mpc():
     assert mpc.stall_triggers >= 1
     mpc.reset()
     assert len(mpc._s_hist) == 0
+
+
+def test_online_world_model_adapter_self_supervised_update():
+    """OnlineWorldModelAdapter：无标注交互缓冲、纯自监督预测/价值更新、冻结锚点与防遗忘正则。"""
+    m = WXYJEPA(
+        cin=3,
+        obs=32,
+        a_dim=4,
+        d=32,
+        metric="gauge",
+        backbone="resnet_spatial",
+        n_ens=3,
+        action_scale=1.0,
+        with_causal_self=True,
+        with_value_head=True,
+        proposal_head="gmm",
+    ).eval()
+
+    enc_before = [p.detach().clone() for p in m.enc.parameters()]
+    idm_before = [p.detach().clone() for p in m.act_idm.parameters()]
+    prop_before = [p.detach().clone() for p in m.proposal.parameters()]
+
+    adapter = OnlineWorldModelAdapter(m, lr_world=2e-3, anchor_weight=1e-3, adapt_visual_head=False)
+    rng = np.random.default_rng(0)
+    for idx in range(16):
+        o = rng.integers(0, 128, size=(32, 32, 3), dtype=np.uint8)
+        o2 = rng.integers(128, 255, size=(32, 32, 3), dtype=np.uint8)
+        pos = rng.normal(size=(8,)).astype(np.float32)
+        pos2 = pos + 0.5
+        a = rng.uniform(-1, 1, size=(4,)).astype(np.float32)
+        adapter.buffer.add(o, pos, a, o2, pos2, prog=0.8 if idx % 2 == 0 else 0.2)
+    assert len(adapter.buffer) == 16
+
+    stats = adapter.adapt(device=torch.device("cpu"), s_goal=torch.zeros(1, 32), steps=20, bs=8, seed=0)
+    assert stats["post_pred_mse"] < stats["pre_pred_mse"]
+    assert stats["rolled_back"] == 0.0
+    # 确认默认冻结的 enc / act_idm / proposal 参数纹丝未动
+    for p_old, p_new in zip(enc_before, m.enc.parameters()):
+        assert torch.allclose(p_old, p_new)
+    for p_old, p_new in zip(idm_before, m.act_idm.parameters()):
+        assert torch.allclose(p_old, p_new)
+    for p_old, p_new in zip(prop_before, m.proposal.parameters()):
+        assert torch.allclose(p_old, p_new)
+
+    # 校验零梯度通道统计对齐器：偏移图像会被拉回参考分布，Clean 域自动恒等
+    ref_imgs = np.full((8, 16, 16, 3), 150, dtype=np.uint8)
+    aligner = OnlineInputStatAligner.from_images(ref_imgs, momentum=0.5, strength=0.8)
+    dark_img = np.full((16, 16, 3), 80, dtype=np.uint8)
+    for _ in range(8):
+        aligner.observe(dark_img)
+    fixed = aligner.transform(dark_img)
+    assert float(fixed.mean()) > float(dark_img.mean()) + 30.0
+
+
+def test_frozen_dinov2_spatial_backbone_interface():
+    """FrozenDINOv2SpatialBackbone：冻结主干、空间关键点解码、离线特征预提取一致性。"""
+    bb = build_backbone("dinov2_s_spatial", cin=3, obs=160, out_dim=64, pretrained=False)
+    assert all(not p.requires_grad for p in bb.backbone.parameters())
+    assert all(p.requires_grad for p in bb.head_parameters())
+    x = torch.rand(2, 3, 160, 216)
+    z1, toks1 = bb.forward_tokens(x)
+    assert z1.shape == (2, 64)
+    assert toks1.shape == (2, 12 * 16, 384)
+    cls_tok, patch_map = bb.extract_dino_features(x)
+    assert patch_map.shape == (2, 384, 12, 16)
+    z2, toks2 = bb.forward_from_features(cls_tok, patch_map)
+    assert torch.allclose(z1, z2, atol=1e-5)
+    assert torch.allclose(toks1, toks2, atol=1e-5)
+
+
 
 
 

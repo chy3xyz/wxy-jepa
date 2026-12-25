@@ -547,6 +547,145 @@ class PretrainedResNetSpatialBackbone(VisionBackbone):
         return z, tokens
 
 
+class FrozenDINOv2SpatialBackbone(VisionBackbone):
+    """冻结 DINOv2-Small-reg4 + 局部 3x3 空间细化 + SpatialSoftmax 关键点解码骨干。
+
+    专为跨物体颜色/外观泛化（零样本新物体操作）设计：
+    - 主干 `vit_small_patch14_reg4_dinov2.lvd142m` (22.06M) 严格冻结，保留 99%+ 的物体颜色无关语义与 3D 几何；
+    - 保留全部 dense patch tokens（自动跳过 CLS 与 4 个 register tokens），通过轻量 3x3 空间适配卷积与
+      48 关键点 SpatialSoftmax 精确恢复亚像素 2D 物体与夹爪空间坐标；
+    - 提供 `extract_dino_features(x)` 与 `forward_from_features(cls_tok, patch_map)` 接口，支持训练期
+      离线缓存冻结 DINOv2 特征以加速 10x+，推理期则通过标准 `forward(x)` 端到端运行。
+    """
+
+    def __init__(
+        self,
+        cin: int = 3,
+        obs: int = 160,
+        out_dim: int = D,
+        model_name: str = "vit_small_patch14_reg4_dinov2.lvd142m",
+        pretrained: bool = True,
+        target_hw: Optional[Tuple[int, int]] = None,
+        num_kp: int = 48,
+        adapt_ch: int = 192,
+    ) -> None:
+        if timm is None:
+            raise ImportError(
+                "FrozenDINOv2SpatialBackbone requires `timm`, which is not installed."
+            )
+        if cin % 3 != 0 or cin <= 0:
+            raise ValueError(f"FrozenDINOv2SpatialBackbone expects cin to be a positive multiple of 3, got {cin}")
+
+        backbone = timm.create_model(
+            model_name,
+            pretrained=pretrained,
+            num_classes=0,
+            dynamic_img_size=True,
+        )
+        feat_dim = int(getattr(backbone, "num_features", 384))
+        super().__init__(out_dim=out_dim, token_dim=feat_dim)
+
+        self.cin = int(cin)
+        self.obs = int(obs)
+        self.n_frames = int(cin // 3)
+        self.model_name = str(model_name)
+        self.pretrained = bool(pretrained)
+        self.patch_size = 14
+        self.num_prefix_tokens = int(getattr(backbone, "num_prefix_tokens", 1))
+        self.target_hw = tuple(target_hw) if target_hw is not None else None
+
+        self.backbone = backbone
+        for p in self.backbone.parameters():
+            p.requires_grad_(False)
+        self.backbone.eval()
+
+        self.register_buffer("img_mean", torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1), persistent=False)
+        self.register_buffer("img_std", torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1), persistent=False)
+
+        # 轻量可训练空间关键点解码头（~0.5M 参数，零破坏冻结 DINOv2 主干）
+        self.spatial_adapter = nn.Sequential(
+            nn.Conv2d(feat_dim, adapt_ch, kernel_size=1, bias=False),
+            nn.GroupNorm(min(8, adapt_ch), adapt_ch),
+            nn.SiLU(inplace=True),
+            nn.Conv2d(adapt_ch, adapt_ch, kernel_size=3, padding=1, bias=False),
+            nn.GroupNorm(min(8, adapt_ch), adapt_ch),
+            nn.SiLU(inplace=True),
+        )
+        self.kp_conv = nn.Conv2d(adapt_ch, num_kp, kernel_size=1)
+        self.spatial_softmax = SpatialSoftmax()
+        self.cls_proj = nn.Sequential(
+            nn.Linear(feat_dim, 128),
+            nn.LayerNorm(128),
+            nn.SiLU(inplace=True),
+        )
+        per_frame_dim = num_kp * 2 + adapt_ch + 128
+        self.proj = nn.Sequential(
+            nn.Linear(per_frame_dim * self.n_frames, 256),
+            nn.LayerNorm(256),
+            nn.SiLU(inplace=True),
+            nn.Linear(256, out_dim),
+        )
+
+    def train(self, mode: bool = True) -> "FrozenDINOv2SpatialBackbone":
+        super().train(mode)
+        self.backbone.eval()
+        return self
+
+    def head_parameters(self):
+        for mod in (self.spatial_adapter, self.kp_conv, self.cls_proj, self.proj):
+            yield from mod.parameters()
+
+    def _align_hw(self, h: int, w: int) -> Tuple[int, int]:
+        if self.target_hw is not None:
+            return self.target_hw
+        ps = self.patch_size
+        th = max(ps, int(math.ceil(h / ps)) * ps)
+        tw = max(ps, int(math.ceil(w / ps)) * ps)
+        return th, tw
+
+    @torch.no_grad()
+    def extract_dino_features(self, x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+        """用冻结 DINOv2 提取 `(cls_tok, patch_map)`：
+        cls_tok: (B*T, C), patch_map: (B*T, C, gh, gw)。
+        """
+        if x.ndim != 4 or x.shape[1] != self.cin:
+            raise ValueError(f"Expected (B, {self.cin}, H, W), got {tuple(x.shape)}")
+        b, _, h, w = x.shape
+        x_rgb = x.reshape(b * self.n_frames, 3, h, w)
+        th, tw = self._align_hw(h, w)
+        if h != th or w != tw:
+            x_rgb = F.interpolate(x_rgb, size=(th, tw), mode="bilinear", align_corners=False)
+        x_norm = (x_rgb - self.img_mean) / self.img_std
+        feats = self.backbone.forward_features(x_norm)
+        cls_tok = feats[:, 0]
+        patch_toks = feats[:, self.num_prefix_tokens :]
+        gh, gw = th // self.patch_size, tw // self.patch_size
+        patch_map = patch_toks.transpose(1, 2).reshape(b * self.n_frames, self.token_dim, gh, gw)
+        return cls_tok, patch_map
+
+    def forward_from_features(
+        self,
+        cls_tok: torch.Tensor,
+        patch_map: torch.Tensor,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """从预提取或在线提取的 DINOv2 `(cls_tok, patch_map)` 解码 `(z, tokens)`。"""
+        bt = patch_map.shape[0]
+        b = bt // self.n_frames
+        h = self.spatial_adapter(patch_map)
+        kp = self.spatial_softmax(self.kp_conv(h))
+        gap = h.mean(dim=(-2, -1))
+        c_feat = self.cls_proj(cls_tok)
+        feat = torch.cat([kp, gap, c_feat], dim=-1).reshape(b, -1)
+        z = self.proj(feat)
+        p_last = patch_map.reshape(b, self.n_frames, self.token_dim, patch_map.shape[2], patch_map.shape[3])[:, -1]
+        tokens = p_last.flatten(2).transpose(1, 2)
+        return z, tokens
+
+    def forward_tokens(self, x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+        cls_tok, patch_map = self.extract_dino_features(x)
+        return self.forward_from_features(cls_tok, patch_map)
+
+
 def build_backbone(
     name: str,
     *,
@@ -562,6 +701,7 @@ def build_backbone(
       - `"resnet_spatial"`: returns `ResNetSpatialBackbone(cin=cin, obs=obs, out_dim=out_dim, **kwargs)`.
       - `"resnet18_spatial"`: returns `PretrainedResNetSpatialBackbone(cin=cin, obs=obs, out_dim=out_dim, arch="resnet18", **kwargs)`.
       - `"resnet34_spatial"`: returns `PretrainedResNetSpatialBackbone(cin=cin, obs=obs, out_dim=out_dim, arch="resnet34", **kwargs)`.
+      - `"dinov2_s_spatial"`: returns `FrozenDINOv2SpatialBackbone(cin=cin, obs=obs, out_dim=out_dim, **kwargs)`.
       - `"patch_vit"`: returns `PatchViTBackbone(cin=cin, obs=obs, out_dim=out_dim, **kwargs)`.
       - `"timm:<model_name>"`: returns `PretrainedTimmBackbone(model_name, cin=cin, out_dim=out_dim, **kwargs)`.
     """
@@ -575,6 +715,8 @@ def build_backbone(
         return PretrainedResNetSpatialBackbone(cin=cin, obs=obs, out_dim=out_dim, arch="resnet18", **kwargs)
     if name == "resnet34_spatial":
         return PretrainedResNetSpatialBackbone(cin=cin, obs=obs, out_dim=out_dim, arch="resnet34", **kwargs)
+    if name == "dinov2_s_spatial":
+        return FrozenDINOv2SpatialBackbone(cin=cin, obs=obs, out_dim=out_dim, **kwargs)
     if name == "patch_vit":
         return PatchViTBackbone(cin=cin, obs=obs, out_dim=out_dim, **kwargs)
     if name.startswith("timm:"):
@@ -584,5 +726,5 @@ def build_backbone(
         return PretrainedTimmBackbone(model_name=model_name, cin=cin, out_dim=out_dim, **kwargs)
     raise ValueError(
         f"Unknown backbone '{name}'. Expected 'cnn', 'resnet_spatial', 'resnet18_spatial', "
-        f"'resnet34_spatial', 'patch_vit', or 'timm:<model_name>'."
+        f"'resnet34_spatial', 'dinov2_s_spatial', 'patch_vit', or 'timm:<model_name>'."
     )

@@ -1,0 +1,156 @@
+{
+  "benchmark": "gym_aloha/AlohaTransferCube-v0 [v9: Frozen DINOv2-Small-reg4 Spatial + Cross-Object/Lighting + Online Adapt]",
+  "train_wall_s": 0.0,
+  "args": {
+    "device": "mps",
+    "steps": 18000,
+    "bs": 64,
+    "seed": 0,
+    "ckpt": "/tmp/wxy_aloha_data/aloha_v9_dinov2_s0.pt",
+    "cache": "/tmp/wxy_aloha_data/dinov2_s_reg4_v9_cache.pt",
+    "skip_train": true,
+    "out": "results/bench_gym_aloha_v9_dinov2_s0.json"
+  },
+  "results": {
+    "clean_std50": {
+      "flow_e24": {
+        "success_rate": 0.5,
+        "lift_rate": 0.66,
+        "mean_max_reward": 2.44,
+        "online_pred_mse": 0.02295,
+        "cpu_p50_ms": 19.92,
+        "cpu_hz": 50.2
+      },
+      "wxy_flow_e24": {
+        "success_rate": 0.54,
+        "lift_rate": 0.7,
+        "mean_max_reward": 2.56,
+        "online_pred_mse": 0.02199,
+        "cpu_p50_ms": 34.14,
+        "cpu_hz": 29.3
+      }
+    },
+    "clean_hold30": {
+      "flow_e24": {
+        "success_rate": 0.6333,
+        "lift_rate": 0.8667,
+        "mean_max_reward": 3.0667,
+        "online_pred_mse": 0.01975,
+        "cpu_p50_ms": 20.2,
+        "cpu_hz": 49.5
+      },
+      "wxy_flow_e24": {
+        "success_rate": 0.5667,
+        "lift_rate": 0.8333,
+        "mean_max_reward": 2.8667,
+        "online_pred_mse": 0.02045,
+        "cpu_p50_ms": 33.9,
+        "cpu_hz": 29.5
+      }
+    },
+    "new_object": {
+      "flow_e24": {
+        "success_rate": 0.7,
+        "lift_rate": 0.8333,
+        "mean_max_reward": 3.1333,
+        "online_pred_mse": 0.01955,
+        "cpu_p50_ms": 19.58,
+        "cpu_hz": 51.1
+      },
+      "wxy_flow_e24": {
+        "success_rate": 0.6,
+        "lift_rate": 0.8,
+        "mean_max_reward": 2.9,
+        "online_pred_mse": 0.01919,
+        "cpu_p50_ms": 33.84,
+        "cpu_hz": 29.6
+      }
+    },
+    "new_object_green": {
+      "flow_e24": {
+        "success_rate": 0.6,
+        "lift_rate": 0.9,
+        "mean_max_reward": 3.0667,
+        "online_pred_mse": 0.02206,
+        "cpu_p50_ms": 20.39,
+        "cpu_hz": 49.0
+      },
+      "wxy_flow_e24": {
+        "success_rate": 0.6667,
+        "lift_rate": 0.8333,
+        "mean_max_reward": 3.0667,
+        "online_pred_mse": 0.02029,
+        "cpu_p50_ms": 35.2,
+        "cpu_hz": 28.4
+      }
+    },
+    "new_lighting": {
+      "flow_e24": {
+        "success_rate": 0.1,
+        "lift_rate": 0.2333,
+        "mean_max_reward": 0.7333,
+        "online_pred_mse": 0.04367,
+        "cpu_p50_ms": 20.81,
+        "cpu_hz": 48.1
+      },
+      "wxy_flow_e24": {
+        "success_rate": 0.1,
+        "lift_rate": 0.2667,
+        "mean_max_reward": 0.7667,
+        "online_pred_mse": 0.04362,
+        "cpu_p50_ms": 35.2,
+        "cpu_hz": 28.4
+      }
+    },
+    "new_lighting_online_r1": {
+      "adapt_stats": {
+        "buffer_size": 254.0,
+        "pre_pred_mse": 0.0437,
+        "post_pred_mse": 0.01477,
+        "pre_ens_mse": 0.04317,
+        "post_ens_mse": 0.01504,
+        "last_pred": 0.01415,
+        "last_val": 0.00506,
+        "last_distill": 0.0,
+        "rolled_back": 0.0,
+        "adapt_wall_s": 9.55
+      },
+      "flow_e24": {
+        "success_rate": 0.0,
+        "lift_rate": 0.1333,
+        "mean_max_reward": 0.3333,
+        "online_pred_mse": 0.01607,
+        "cpu_p50_ms": 20.83,
+        "cpu_hz": 48.0
+      },
+      "wxy_flow_e24": {
+        "success_rate": 0.0,
+        "lift_rate": 0.2,
+        "mean_max_reward": 0.4667,
+        "online_pred_mse": 0.01672,
+        "cpu_p50_ms": 37.05,
+        "cpu_hz": 27.0
+      },
+      "clean_retention": {
+        "success_rate": 0.55,
+        "lift_rate": 0.55,
+        "mean_max_reward": 2.3,
+        "online_pred_mse": 0.0199,
+        "cpu_p50_ms": 37.32,
+        "cpu_hz": 26.8
+      }
+    },
+    "new_lighting_no_noise_20ep": {
+      "flow_e24": {
+        "success_rate": 0.45,
+        "lift_rate": 0.6,
+        "mean_max_reward": 2.3
+      },
+      "wxy_flow_e24": {
+        "success_rate": 0.55,
+        "lift_rate": 0.85,
+        "mean_max_reward": 2.8
+      }
+    }
+  }
+}
