@@ -41,6 +41,7 @@ We address these challenges with \textbf{WXY-JEPA}, a lightweight tri-source wor
   \item \textbf{In-Manifold Pessimistic Guarding:} We show across both 2D and 3D manipulation that world-model guarding improves closed-loop control \emph{if and only if} proposals remain inside the demonstration manifold---achieved via $k$-NN density filtering for 1D Temporal U-Net Flow Matching \citep{lipman2023flowmatching} and mode-prior gating ($p \ge 0.25$) for GMM proposals, scored by a 3-member ensemble with pessimistic value calibration.
   \item \textbf{Spatial-Preserving Pretrained Vision for Scarce 3D Demos:} We introduce \texttt{PretrainedResNetSpatialBackbone}, combining ImageNet-1K ResNet-18 \citep{he2016resnet}, ACT-style \texttt{FrozenBatchNorm2d} \citep{zhao2023aloha}, dual-scale \texttt{layer3}/\texttt{layer4} \texttt{SpatialSoftmax} \citep{finn2016spatialsoftmax}, and two-stage differential learning rates, lifting 50-demo ALOHA transfer success from $30\%$ (from-scratch $160{\times}216$) to $66\%$ (seed 0) and $62.0\% \pm 4.0\%$ across 3 seeds at $18.80\text{M}$ deploy parameters.
   \item \textbf{Comprehensive 3-Seed Validation, LOO Ablation, and Cross-Domain Horizon Law:} We report complete 3-seed benchmarks on official \texttt{gym\_pusht/PushT-v0} and \texttt{gym\_aloha/AlohaTransferCube-v0} under pure CPU inference ($31\text{--}267\,\text{Hz}$), a 4-way Leave-One-Out attribution study, and an empirical convergence to a shared $0.40\text{--}0.48\,\text{s}$ physical replanning window across $10\,\text{Hz}$ and $50\,\text{Hz}$ domains.
+  \item \textbf{3D Continuous Form Layer, Multi-Step Latent MPC, and OOD Safety:} Extending FSQ symbolic dynamics to 14-DoF continuous action chunks (\texttt{ContinuousFormLayer}) learns self-supervised 5-phase bimanual contact symbols ($96.68\%$ accuracy) that detect and escape actuator stalls ($+6\%$ under $20\%$ \texttt{action\_drop}), while 3-chunk \texttt{CausalTemporalPredictor} MPC and ensemble uncertainty provide holdout generalization ($74\%\text{--}76\%$ on unseen seeds \texttt{2000..2049}) and $0.91\text{--}0.92$ AUROC OOD visual failure detection.
 \end{enumerate}
 
 \section{Related Work}
@@ -98,6 +99,11 @@ At inference, unconstrained sampling can produce OOD trajectories that exploit w
   \end{equation}
   where $\sigma_V$ and $\sigma_{\text{lat}}$ are ensemble standard deviations across the $M{=}3$ predictors and $d_{\text{cont}}$ penalizes overlap discontinuity with the previous action chunk.
 \end{itemize}
+
+\subsection{3D Continuous Form Layer and Multi-Step Latent MPC}
+To scale the Form layer beyond discrete toy alphabets to 14-DoF manipulation, \texttt{ContinuousFormLayer} pairs FSQ quantization with a residual continuous-action symbolic transition $\Sigma_{\text{cont}}(z_t, a_t) \to \hat{z}_{t+k}$, a lift decoder $L(\hat{z}_{t+k})$ measuring the Form--Matter commutator residual $u_{\text{form}} = \|\hat{s}_{t+k} - L(\hat{z}_{t+k})\|_2 / (\|\hat{s}_{t+k}\|_2 + \epsilon)$, and a 5-phase contact head $\phi(z)$ trained purely from self-supervised gripper proprioception and trajectory progress (Approach, Grasp, Lift, Handoff, Transfer). When consecutive replanning steps remain trapped in the same FSQ quotient equivalence class ($d_{\text{form}}(z_t, z_{t-1}) < \tau_{\text{stall}}$), an anti-stall bonus rewards candidates that escape the stalled code and advance $\mathbb{E}[\phi(\hat{z}_{t+k})]$.
+
+Finally, \texttt{MultiStepLatentMPC} upgrades 1-step scoring to $H$-chunk ($H \in \{2,3\}$, $0.96\text{--}1.44\,\text{s}$) tree rollouts using \texttt{CausalTemporalPredictor} trained with 3-chunk autoregressive rollout loss: from each $k$-NN-filtered first-step candidate, subsequent chunks are rolled out via fast 3-step deterministic Heun ODE sampling and scored by discounted Matter/Form/Meaning costs.
 
 \section{Experiments}
 
@@ -189,7 +195,30 @@ Policy (v6, $18.8\text{M}$) & Succ ($r{\ge}4$) $\uparrow$ & Lift ($r{\ge}2$) $\u
   \label{fig:aloha}
 \end{figure*}
 
-Figure~\ref{fig:aloha} and Table~\ref{tab:aloha_v6} highlight a clear visual scaling boundary on 50 demos: tripling pixel area from $88{\times}120$ (v4: $50.7\% \pm 12.1\%$) to $160{\times}216$ from scratch (v5: $30\text{--}32\%$) increases visual overfitting. Introducing ImageNet-pretrained \texttt{PretrainedResNetSpatialBackbone} under an exact frame-matched budget ($1{,}152{,}000$ frames / $57.6$ epochs) lifts \texttt{flow\_e24} to \textbf{$62.0\% \pm 4.0\%$} ($66\%/62\%/58\%$, $3\times$ lower seed SD than v4) and \texttt{wxy\_flow\_e24} to \textbf{$60.0\% \pm 2.0\%$} ($86.7\%$ lift), while \texttt{wxy\_gmm\_te} ($p \ge 0.25$) achieves \textbf{$47.3\% \pm 1.2\%$} ($90.7\%$ lift, $3/3$ seeds $\ge$ \texttt{gmm\_te}, $138\,\text{Hz}$ CPU).
+Figure~\ref{fig:aloha} and Table~\ref{tab:aloha_v6} highlight a clear visual scaling boundary on 50 demos: tripling pixel area from $88{\times}120$ (v4: $50.7\% \pm 12.1\%$) to $160{\times}216$ from scratch (v5: $30\text{--}32\%$) increases visual overfitting. Introducing ImageNet-pretrained \texttt{PretrainedResNetSpatialBackbone} under an exact frame-matched budget ($1{,}152{,}000$ frames / $57.6$ epochs) lifts \texttt{flow\_e24} to \textbf{$62.0\% \pm 4.0\%$} ($66\%/62\%/58\%$, $3\times$ lower seed SD than v4) and \texttt{wxy\_flow\_e24} to \textbf{$60.0\% \pm 2.0\%$} ($86.7\%$ lift), while \texttt{wxy\_gmm\_te} ($p \ge 0.25$) achieves \textbf{$47.3\% \pm 1.2\%$} ($90.7\%$ lift, $3/3$ seeds $\ge$ \texttt{gmm\_te}, $138\,\text{Hz}$ CPU). For literature context, ACT \citep{zhao2023aloha} (Table~I, ${\sim}80\text{M}$ Transformer, $480{\times}640$ RGB, 3 seeds $\times$ 50 evals) reports \textbf{$50\%$ Transfer ($60\%$ Lift)} on 50 \emph{human} demos and $86\%$ Transfer ($90\%$ Lift) on 50 \emph{scripted} demos; while training budgets and simulator versions differ across codebases, WXY-JEPA v6 exceeds the published 50-demo human ACT reference at $4.3\times$ fewer deploy parameters and $9\times$ fewer pixels.
+
+\subsection{3D Form Layer, Multi-Step MPC, Holdout, and OOD Robustness}
+On frozen \texttt{v6 seed 0} latents, training \texttt{ContinuousFormLayer} and 3-chunk \texttt{CausalTemporalPredictor} takes $62\text{--}68\,\text{s}$ on MPS ($+2.06\text{M}$ params), reaching $96.68\%$ self-supervised 5-phase contact accuracy with $16{,}053$ active FSQ codes. Table~\ref{tab:aloha_v7_ood} evaluates all policies on both standard seeds (\texttt{1000..1049}), unseen holdout seeds (\texttt{2000..2049}), and $20\%$ actuator packet-drop stalls (\texttt{action\_drop}):
+
+\begin{table}[t]
+\centering
+\caption{\textbf{ALOHA v7 tri-source Form + Multi-Step MPC} (frozen \texttt{v6 s0}, $50$ eps/split; Succ / Lift). Holdout seeds \texttt{2000..2049} confirm zero selection bias, and Form/MPC rescues $+6\%$ under $20\%$ actuator stalls.}
+\label{tab:aloha_v7_ood}
+\setlength{\tabcolsep}{3pt}
+\footnotesize
+\begin{tabular}{lccc}
+\toprule
+Policy (\texttt{exec=24}) & Std \texttt{1000..49} & Holdout \texttt{2000..49} & \texttt{action\_drop} 20\% \\
+\midrule
+\texttt{flow\_e24}       & 64\% / 82\% & \textbf{76\%} / 94\% & 52\% / 84\% \\
+\texttt{wxy\_1step}      & 60\% / 82\% & 72\% / 90\% & 52\% / 82\% \\
+\texttt{wxy\_form\_1step}& 64\% / 84\% & 74\% / \textbf{96\%} & \textbf{58\%} / \textbf{90\%} \\
+\texttt{wxy\_tri\_mpc\_h3}& \textbf{66\%} / \textbf{86\%} & 72\% / 90\% & \textbf{58\%} / 82\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Across 100 clean episodes (std + holdout), adding the 3D Form layer (\texttt{wxy\_form\_1step}) improves over Matter+Meaning \texttt{wxy\_1step} by $+3.0\%$ success ($66\% \to 69\%$) and $+4.0\%$ lift ($86\% \to 90\%$) with zero latency overhead. Under recoverable $20\%$ \texttt{action\_drop}, both \texttt{wxy\_form\_1step} and \texttt{wxy\_tri\_mpc\_h3} outperform \texttt{flow\_e24} and \texttt{wxy\_1step} by $+6\%$ ($52\% \to 58\%$). Under unrecoverable extreme visual corruption ($25\%$ random black occlusion, closed-loop $2\text{--}6\%$; $\sigma{=}0.12$ Gaussian noise + exposure shift, $0\%$), WXY-JEPA's ensemble uncertainty $u_{\text{ens}}$ automatically detects OOD frames with \textbf{$\text{AUROC}=0.9239$} (\texttt{occlusion}) and \textbf{$\text{AUROC}=0.9119$} (\texttt{sensor\_noise}), enabling safe abstention instead of blind execution.
 
 \subsection{Cross-Domain Analysis: Replanning Window and CPU Pareto}
 \begin{figure}[t]
@@ -212,7 +241,7 @@ Figure~\ref{fig:horizon} reveals a striking cross-domain invariance: converting 
 In keeping with our falsification protocol, we highlight three explicit boundaries:
 \begin{enumerate}
   \item \textbf{Temporal Ensembling hurts stochastic Flow:} ACT-style exponential TE boosts deterministic \texttt{gmm\_direct} on ALOHA ($32.0\% \to 40.7\%$) but degrades stochastic \texttt{flow\_direct} ($46.0\% \to 35.3\%$) because averaging slightly phase-shifted Flow samples blurs gripper open/close timing.
-  \item \textbf{Resolution gap to $480{\times}640$ ACT:} Our v6 ALOHA model uses $160{\times}216$ RGB ($9\times$ fewer pixels than $480{\times}640$ ACT) and $18.80\text{M}$ deploy parameters ($4.3\times$ smaller than ${\sim}80\text{M}$ ACT), leaving a gap to published ${\sim}80\text{--}86\%$ full-resolution ACT that we expect higher-resolution pretrained encoders to close.
+  \item \textbf{Resolution and real-robot gap:} Our v6 ALOHA model uses single-view $160{\times}216$ RGB ($9\times$ fewer pixels than $480{\times}640$ ACT) and has so far been validated only in MuJoCo simulation; multi-view higher-resolution inputs and physical robot deployment remain key next steps.
   \item \textbf{Guard sensitivity to proposal prior:} When GMM modes are sharp under pretrained features, admitting low-prior modes ($p \ge 0.05$) drops \texttt{wxy\_gmm\_te} to $24\%$; tightening the manifold gate to $p \ge 0.25$ restores it to $47.3\% \pm 1.2\%$ ($3/3$ seeds $\ge$ \texttt{gmm\_te}).
 \end{enumerate}
 

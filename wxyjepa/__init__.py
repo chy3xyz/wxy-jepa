@@ -14,6 +14,7 @@ from .bundle import BUNDLE_SCHEMA_VERSION, build_model_from_config, extract_mode
 from .config import ModelConfig, PlanConfig, SafetyConfig, TrainConfig
 from .data import DomainAdapter, EnvironmentAdapter, EpisodeBuffer
 from .export import WXYStepModule, benchmark_latency, export_onnx, export_program, export_torchscript
+from .form_3d import ContinuousFormLayer, MultiStepLatentMPC, extract_aloha_contact_phases
 from .gym_adapter import GymAdapter
 from .model import WXYJEPA
 from .planners import ActionResult, WXYPlanner
@@ -67,4 +68,7 @@ __all__ = [
     "GMMActionHead",
     "TemporalFlowActionHead",
     "filter_in_manifold",
+    "ContinuousFormLayer",
+    "MultiStepLatentMPC",
+    "extract_aloha_contact_phases",
 ]

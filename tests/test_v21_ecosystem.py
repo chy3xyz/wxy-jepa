@@ -7,12 +7,14 @@ import torch
 
 from wxyjepa import (
     CausalTemporalPredictor,
+    ContinuousFormLayer,
     DomainAdapter,
     EpisodeBuffer,
     FlowMatchingActionHead,
     GMMActionHead,
     GoalValueHead,
     ModelConfig,
+    MultiStepLatentMPC,
     PatchViTBackbone,
     PlanConfig,
     PretrainedResNetSpatialBackbone,
@@ -27,6 +29,7 @@ from wxyjepa import (
     build_backbone,
     build_model_from_config,
     export_program,
+    extract_aloha_contact_phases,
     filter_in_manifold,
     load_bundle,
     save_bundle,
@@ -289,6 +292,56 @@ def test_pretrained_resnet_spatial_backbone_frozen_bn_and_multiframe():
     assert z2.shape == (2, 128) and torch.isfinite(z2).all()
     z2.sum().backward()
     assert bb2.conv1.weight.grad is not None and torch.isfinite(bb2.conv1.weight.grad).all()
+
+
+def test_continuous_form_layer_and_multistep_latent_mpc():
+    """3D 连续动作象层（FSQ 阶段符号转移 + 卡死检测）与多步潜空间 MPC 全链路测试。"""
+    # 1) 自监督 5 阶段提取
+    states = np.zeros((10, 14), dtype=np.float32)
+    states[:, 6] = np.array([1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0])
+    states[:, 13] = np.array([1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0])
+    rem = np.linspace(1.0, 0.0, 10, dtype=np.float32)
+    phases = extract_aloha_contact_phases(states, rem)
+    assert phases.shape == (10,) and set(phases.tolist()).issubset({0, 1, 2, 3, 4})
+    assert phases[0] == 0 and 3 in phases and 4 in phases
+
+    # 2) ContinuousFormLayer 前向与反传
+    d, chunk, act_dim = 64, 8, 4
+    a_dim = chunk * act_dim
+    form = ContinuousFormLayer(z_dim=d, a_dim=a_dim, zd=16, n_phases=5, hidden=64)
+    s = torch.randn(6, d)
+    s2 = torch.randn(6, d)
+    a = torch.rand(6, a_dim) * 2 - 1
+    ph = torch.randint(0, 5, (6,))
+    ph2 = torch.randint(0, 5, (6,))
+    loss, met = form.loss(s, a, s2, ph, ph2, a_neg=-a)
+    assert torch.isfinite(loss) and met["loss"] > 0.0
+    loss.backward()
+    assert all(p.grad is not None for p in form.parameters() if p.requires_grad)
+
+    # 3) MultiStepLatentMPC (H=3 + 符号卡死触发)
+    m = WXYJEPA(
+        cin=3, obs=32, a_dim=a_dim, d=d, metric="gauge", n_ens=3,
+        action_scale=1.0, with_quasimetric=True, with_value_head=True, proposal_head="gmm",
+    ).eval()
+    flow = TemporalFlowActionHead(z_dim=d, chunk=chunk, act_dim=act_dim, channels=32, cond_dim=64, use_goal=False).eval()
+    tpred = CausalTemporalPredictor(z_dim=d, a_dim=a_dim, d_model=64, n_heads=4, n_layers=1, max_ctx=4).eval()
+    mpc = MultiStepLatentMPC(
+        m, flow, form_layer=form.eval(), temporal_pred=tpred, chunk=chunk, act_dim=act_dim, horizon=3, stall_patience=1
+    )
+
+    s_cur = torch.randn(1, d)
+    s_g = torch.randn(1, d)
+    alpha = m.meaning.alpha(s_cur, m.goal_proj(s_g - s_cur))
+    # 连续两次输入相同 s_cur 应触发象层卡死检测
+    a1 = mpc.select_action(s_cur, s_g, alpha, exec_steps=4, n_samples=8, keep_k=4, horizon=3)
+    a2 = mpc.select_action(s_cur, s_g, alpha, exec_steps=4, n_samples=8, keep_k=4, horizon=3)
+    assert a1.shape == (a_dim,) and a2.shape == (a_dim,)
+    assert torch.isfinite(a1).all() and torch.isfinite(a2).all()
+    assert mpc.stall_triggers >= 1
+    mpc.reset()
+    assert len(mpc._s_hist) == 0
+
 
 
 

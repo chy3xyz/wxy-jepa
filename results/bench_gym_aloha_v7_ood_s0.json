@@ -1,0 +1,179 @@
+{
+  "benchmark": "gym_aloha/AlohaTransferCube-v0 [v7: 3D ContinuousFormLayer + CausalTemporalPredictor Multi-Step MPC]",
+  "args": {
+    "ckpt": "/tmp/wxy_aloha_data/aloha_v6_pretrained_s0.pt",
+    "device": "mps",
+    "steps": 5000,
+    "bs": 128,
+    "lr": 0.0005,
+    "chunk": 48,
+    "exec_steps": 24,
+    "eval_eps": 50,
+    "seed_start": 1000,
+    "also_holdout": false,
+    "ood_suite": true,
+    "save_v7_ckpt": "/tmp/wxy_aloha_data/aloha_v7_form_tp_s0.pt",
+    "load_v7_ckpt": "",
+    "seed": 0,
+    "out": "results/bench_gym_aloha_v7_ood_s0.json"
+  },
+  "phase_counts": [
+    4835,
+    5277,
+    1728,
+    4112,
+    4048
+  ],
+  "form_temporal_train": {
+    "train_s": 62.0,
+    "phase_acc_all": 0.9668,
+    "unique_fsq_codes": 16053,
+    "final_tp_3step_mse": 0.02641,
+    "final_form_comm_mse": 0.05544
+  },
+  "form_temporal_params_m": 1.41,
+  "ood_detection_auroc": {
+    "occlusion": {
+      "auroc_u_ens": 0.9239,
+      "auroc_u_form": 0.698,
+      "auroc_u_combined": 0.8685,
+      "mean_u_form_clean": 0.4444,
+      "mean_u_form_ood": 0.5226
+    },
+    "sensor_noise": {
+      "auroc_u_ens": 0.9119,
+      "auroc_u_form": 0.6895,
+      "auroc_u_combined": 0.8538,
+      "mean_u_form_clean": 0.4444,
+      "mean_u_form_ood": 0.5169
+    }
+  },
+  "ood_results": {
+    "occlusion": {
+      "flow_e24": {
+        "success_rate": 0.04,
+        "lift_rate": 0.16,
+        "mean_max_reward": 0.52,
+        "std_max_reward": 0.9847,
+        "p50_ms": 15.17,
+        "p99_ms": 17.81,
+        "hz": 65.9,
+        "stall_triggers": 0
+      },
+      "wxy_1step": {
+        "success_rate": 0.02,
+        "lift_rate": 0.2,
+        "mean_max_reward": 0.5,
+        "std_max_reward": 0.922,
+        "p50_ms": 33.58,
+        "p99_ms": 41.87,
+        "hz": 29.8,
+        "stall_triggers": 0
+      },
+      "wxy_form_1step": {
+        "success_rate": 0.04,
+        "lift_rate": 0.14,
+        "mean_max_reward": 0.46,
+        "std_max_reward": 0.9635,
+        "p50_ms": 33.94,
+        "p99_ms": 40.92,
+        "hz": 29.5,
+        "stall_triggers": 0
+      },
+      "wxy_tri_mpc_h3": {
+        "success_rate": 0.06,
+        "lift_rate": 0.16,
+        "mean_max_reward": 0.58,
+        "std_max_reward": 1.0787,
+        "p50_ms": 57.26,
+        "p99_ms": 68.09,
+        "hz": 17.5,
+        "stall_triggers": 0
+      }
+    },
+    "action_drop": {
+      "flow_e24": {
+        "success_rate": 0.52,
+        "lift_rate": 0.84,
+        "mean_max_reward": 2.86,
+        "std_max_reward": 1.2492,
+        "p50_ms": 15.03,
+        "p99_ms": 17.62,
+        "hz": 66.5,
+        "stall_triggers": 0
+      },
+      "wxy_1step": {
+        "success_rate": 0.52,
+        "lift_rate": 0.82,
+        "mean_max_reward": 2.84,
+        "std_max_reward": 1.2706,
+        "p50_ms": 33.72,
+        "p99_ms": 41.51,
+        "hz": 29.7,
+        "stall_triggers": 0
+      },
+      "wxy_form_1step": {
+        "success_rate": 0.58,
+        "lift_rate": 0.9,
+        "mean_max_reward": 3.06,
+        "std_max_reward": 1.1386,
+        "p50_ms": 33.89,
+        "p99_ms": 41.14,
+        "hz": 29.5,
+        "stall_triggers": 2
+      },
+      "wxy_tri_mpc_h3": {
+        "success_rate": 0.58,
+        "lift_rate": 0.82,
+        "mean_max_reward": 2.96,
+        "std_max_reward": 1.28,
+        "p50_ms": 58.53,
+        "p99_ms": 67.28,
+        "hz": 17.1,
+        "stall_triggers": 4
+      }
+    },
+    "sensor_noise": {
+      "flow_e24": {
+        "success_rate": 0.0,
+        "lift_rate": 0.0,
+        "mean_max_reward": 0.0,
+        "std_max_reward": 0.0,
+        "p50_ms": 14.87,
+        "p99_ms": 21.85,
+        "hz": 67.3,
+        "stall_triggers": 0
+      },
+      "wxy_1step": {
+        "success_rate": 0.0,
+        "lift_rate": 0.0,
+        "mean_max_reward": 0.0,
+        "std_max_reward": 0.0,
+        "p50_ms": 33.36,
+        "p99_ms": 39.58,
+        "hz": 30.0,
+        "stall_triggers": 0
+      },
+      "wxy_form_1step": {
+        "success_rate": 0.0,
+        "lift_rate": 0.0,
+        "mean_max_reward": 0.0,
+        "std_max_reward": 0.0,
+        "p50_ms": 33.44,
+        "p99_ms": 39.18,
+        "hz": 29.9,
+        "stall_triggers": 0
+      },
+      "wxy_tri_mpc_h3": {
+        "success_rate": 0.0,
+        "lift_rate": 0.0,
+        "mean_max_reward": 0.0,
+        "std_max_reward": 0.0,
+        "p50_ms": 58.19,
+        "p99_ms": 87.89,
+        "hz": 17.2,
+        "stall_triggers": 0
+      }
+    }
+  }
+}
